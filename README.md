@@ -38,6 +38,26 @@ fylgje-cli -h   # every option, time and duration formats
 
 `examples/fylgje.json` is a BIFROST configuration for `-f`.
 
+## Python
+
+The wheel also installs a `fylgje` package for reading captures, plotting them, and making an
+EFU calibration from a flat illumination:
+
+```python
+import fylgje
+from fylgje.plot import plot_histogram, plot_positions
+
+ev = fylgje.events('run.h5')                   # needs -e; adds arc and triplet fields
+signal, axes = fylgje.histogram('run.h5', 'x_p', arc=0, triplet=4)   # needs -d
+plot_histogram('run.h5', 'x_p', arc=0, triplet=4)
+
+cal = fylgje.from_flat_illumination('flat.h5')
+plot_positions('flat.h5', cal)                 # every triplet, with tube intervals shaded
+cal.save('bifrost-calibration.json')           # for fylgje-cli -c and the EFU
+```
+
+`python tests/python/test_fylgje.py` (or pytest) checks it against synthetic files.
+
 ## Test
 
 ```sh

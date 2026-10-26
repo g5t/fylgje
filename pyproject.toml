@@ -12,12 +12,13 @@ readme = "README.md"
 license = { text = "BSD-2-Clause" }
 authors = [{ name = "Gregory Tucker", email = "gregory.tucker@ess.eu" }]
 requires-python = ">=3.10"
+dependencies = ["numpy", "h5py", "matplotlib"]
 
 [tool.scikit-build]
 minimum-version = "0.10"
-# no Python extension: one wheel per platform, any CPython 3
+# pure-Python package beside the binary: one wheel per platform, any CPython 3
 wheel.py-api = "py3"
-wheel.packages = []
+wheel.packages = ["python/fylgje"]
 
 [tool.scikit-build.metadata.version]
 provider = "scikit_build_core.metadata.regex"
@@ -34,7 +35,7 @@ archs = ["auto64"]
 build = ["cp312-*"]
 skip = ["*-musllinux*"]
 build-verbosity = 1
-test-command = "fylgje-cli --version && fylgje-cli --help"
+test-command = "fylgje-cli --version && fylgje-cli --help && python -c \"import fylgje.plot\""
 
 [tool.cibuildwheel.linux]
 # Conan builds OpenSSL from source; its Configure needs core Perl modules (IPC::Cmd, ...) absent from manylinux_2_28

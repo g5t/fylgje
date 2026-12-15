@@ -14,6 +14,7 @@
 #include <iomanip>
 #include <chrono>
 #include <sstream>
+#include <stdexcept>
 
 using namespace kafka::time;
 
@@ -23,29 +24,6 @@ std::time_t kafka::time::now_to_time_t() {
 
 milliseconds kafka::time::now_milliseconds() {
   return std::chrono::duration_cast<milliseconds>(std::chrono::system_clock::now().time_since_epoch());
-}
-
-std::time_t kafka::time::string_to_time_t(const std::string & time_str) {
-  struct std::tm tm{};
-  std::istringstream ss(time_str);
-  ss >> std::get_time(&tm, "%Y-%m-%dT%TZ");
-  if (ss.fail()){
-    throw std::runtime_error(fmt::format("Failed to parse UTC time from '{}'", time_str));
-  }
-  auto time = timegm(&tm);
-  if (ss.peek() == '.') {
-    ss.ignore();
-    double fractional;
-    ss >> fractional;
-    if (ss.fail()) {
-      std::cout << fmt::format("Failed to parse fractional seconds from '{}'", time_str) << std::endl;
-    } else {
-      auto microseconds = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::duration<double>(fractional));
-      auto in_seconds = std::chrono::duration_cast<std::chrono::seconds>(microseconds);
-      time += std::chrono::duration_cast<std::chrono::seconds>(microseconds).count();
-    }
-  }
-  return time;
 }
 
 // std::string kafka::time::time_t_to_string(const std::time_t time) {
@@ -60,56 +38,65 @@ milliseconds kafka::time::time_t_to_milliseconds(std::time_t time) {
 }
 
 milliseconds kafka::time::time_string_to_milliseconds(const std::string & time_str){
-  return time_t_to_milliseconds(string_to_time_t(time_str));
+  // YYYY-MM-DDThh:mm:ss[.fff...]Z, UTC; digits past milliseconds are dropped
+  const auto fail = [&time_str]() {
+    return std::invalid_argument(fmt::format("Failed to parse UTC time from '{}' (expected YYYY-MM-DDThh:mm:ss[.fff]Z)", time_str));
+  };
+  struct std::tm tm{};
+  std::istringstream ss(time_str);
+  ss >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
+  if (ss.fail()){
+    throw fail();
+  }
+  int64_t ms{0};
+  if (ss.peek() == '.') {
+    ss.ignore();
+    int digits{0};
+    while (std::isdigit(ss.peek())) {
+      const auto digit = ss.get() - '0';
+      if (digits++ < 3) ms = 10 * ms + digit;
+    }
+    if (digits == 0) {
+      throw fail();
+    }
+    for (; digits < 3; ++digits) ms *= 10;
+  }
+  if (ss.get() != 'Z' || ss.peek() != std::char_traits<char>::eof()){
+    throw fail();
+  }
+  return time_t_to_milliseconds(timegm(&tm)) + milliseconds(ms);
 }
 
 milliseconds kafka::time::duration_string_to_milliseconds(const std::string & duration_str){
+  // an empty string is "not given": callers treat 0 as disabled
   if (duration_str.empty()){
-    return std::chrono::milliseconds(0);
+    return milliseconds(0);
   }
-  int count{0};
+  const auto fail = [&duration_str]() {
+    return std::invalid_argument(fmt::format(
+        "Invalid duration '{}' (expected a non-negative integer with an optional unit d, h, m, s, ms, us or ns)", duration_str));
+  };
+  if (!std::isdigit(static_cast<unsigned char>(duration_str.front()))) {
+    throw fail();
+  }
+  std::size_t used{0};
+  int64_t count{0};
   try {
-    count = std::stoi(duration_str);
+    count = std::stoll(duration_str, &used);
   } catch (const std::exception &) {
-    std::cout << "Unknown duration string " << duration_str << std::endl;
-    return std::chrono::milliseconds(0);
+    throw fail();
   }
-  if (std::isdigit(static_cast<unsigned char>(duration_str.back()))){
-    // no unit suffix: interpret the bare number as seconds
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(count));
-  }
-  if (duration_str.back() == 'd'){
-    auto days = std::chrono::hours(24 * count);
-    return std::chrono::duration_cast<std::chrono::milliseconds>(days);
-  }
-  if (duration_str.back() == 'h'){
-    auto hours = std::chrono::hours(count);
-    return std::chrono::duration_cast<std::chrono::milliseconds>(hours);
-  }
-  if (duration_str.back() == 'm'){
-    auto minutes = std::chrono::minutes(count);
-    return std::chrono::duration_cast<std::chrono::milliseconds>(minutes);
-  }
-  if (duration_str.back() == 's'){
-    // the character before the trailing 's' distinguishes ms/us/ns from plain seconds
-    auto prev = duration_str.size() > 1 ? *(std::end(duration_str)-2) : '\0';
-    if (prev == 'm'){
-      auto milliseconds = std::chrono::milliseconds(count);
-      return std::chrono::duration_cast<std::chrono::milliseconds>(milliseconds);
-    }
-    if (prev == 'u'){
-      auto microseconds = std::chrono::microseconds(count);
-      return std::chrono::duration_cast<std::chrono::milliseconds>(microseconds);
-    }
-    if (prev == 'n'){
-      auto nanoseconds = std::chrono::nanoseconds(count);
-      return std::chrono::duration_cast<std::chrono::milliseconds>(nanoseconds);
-    }
-    auto seconds = std::chrono::seconds(count);
-    return std::chrono::duration_cast<std::chrono::milliseconds>(seconds);
-  }
-  std::cout << "Unknown duration string " << duration_str << std::endl;
-  return std::chrono::milliseconds(0);
+  using namespace std::chrono;
+  const auto unit = duration_str.substr(used);
+  // a bare number means seconds
+  if (unit.empty() || unit == "s") return duration_cast<milliseconds>(seconds(count));
+  if (unit == "d") return duration_cast<milliseconds>(hours(24 * count));
+  if (unit == "h") return duration_cast<milliseconds>(hours(count));
+  if (unit == "m") return duration_cast<milliseconds>(minutes(count));
+  if (unit == "ms") return milliseconds(count);
+  if (unit == "us") return duration_cast<milliseconds>(microseconds(count));
+  if (unit == "ns") return duration_cast<milliseconds>(nanoseconds(count));
+  throw fail();
 }
 
 std::string kafka::time::milliseconds_to_duration_string(milliseconds duration){

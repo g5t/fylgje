@@ -32,7 +32,27 @@ TEST(DurationStringTest, DisabledAndInvalid) {
   EXPECT_EQ(duration_string_to_milliseconds("0").count(), 0);
   EXPECT_EQ(duration_string_to_milliseconds("0s").count(), 0);
   EXPECT_EQ(duration_string_to_milliseconds("").count(), 0);
-  EXPECT_EQ(duration_string_to_milliseconds("abc").count(), 0); // must not throw
+}
+
+TEST(DurationStringTest, InvalidThrows) {
+  for (const auto * bad: {"abc", "1.5h", "5min", "-5s", "10x", "s", " 5s"}) {
+    EXPECT_THROW(duration_string_to_milliseconds(bad), std::invalid_argument) << bad;
+  }
+}
+
+TEST(TimeStringTest, WholeAndFractionalSeconds) {
+  using kafka::time::time_string_to_milliseconds;
+  const auto whole = time_string_to_milliseconds("2026-01-01T00:00:00Z").count();
+  EXPECT_EQ(whole, 1'767'225'600'000);
+  EXPECT_EQ(time_string_to_milliseconds("2026-01-01T00:00:00.5Z").count(), whole + 500);
+  EXPECT_EQ(time_string_to_milliseconds("2026-01-01T00:00:00.123456Z").count(), whole + 123);
+}
+
+TEST(TimeStringTest, InvalidThrows) {
+  using kafka::time::time_string_to_milliseconds;
+  for (const auto * bad: {"2026-01-01", "2026-01-01T00:00:00", "2026-01-01T00:00:00.Z", "2026-01-01T00:00:00Zjunk", "now"}) {
+    EXPECT_THROW(time_string_to_milliseconds(bad), std::invalid_argument) << bad;
+  }
 }
 
 TEST(DurationFormatTest, SubSecond) {

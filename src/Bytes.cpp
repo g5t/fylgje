@@ -7,44 +7,49 @@
 //===----------------------------------------------------------------------===//
 #include <array>
 #include <cctype>
-#include <iostream>
+#include <stdexcept>
 #include <utility>
 #include <fmt/format.h>
 
 #include "Bytes.h"
 
 int64_t fylgje::size_string_to_bytes(const std::string & size_str){
+  // an empty string is "not given": callers treat 0 as disabled
   if (size_str.empty()){
     return 0;
   }
+  const auto fail = [&size_str]() {
+    return std::invalid_argument(fmt::format(
+        "Invalid size '{}' (expected a non-negative integer with an optional K, M, G or T and optional B)", size_str));
+  };
+  if (!std::isdigit(static_cast<unsigned char>(size_str.front()))) {
+    throw fail();
+  }
+  std::size_t used{0};
   int64_t count{0};
   try {
-    count = std::stoll(size_str);
+    count = std::stoll(size_str, &used);
   } catch (const std::exception &) {
-    std::cout << "Unknown size string " << size_str << std::endl;
-    return 0;
+    throw fail();
   }
-  if (count < 0){
-    std::cout << "Unknown size string " << size_str << std::endl;
-    return 0;
+  auto unit = size_str.substr(used);
+  if (!unit.empty() && (unit.back() == 'B' || unit.back() == 'b')){
+    unit.pop_back();
   }
-  auto str = size_str;
-  if (str.back() == 'B' || str.back() == 'b'){
-    str.pop_back();
-  }
-  if (str.empty() || std::isdigit(static_cast<unsigned char>(str.back()))){
-    // no scale suffix: interpret the bare number as bytes
+  if (unit.empty()){
+    // no scale suffix: the bare number is bytes
     return count;
   }
-  switch (std::toupper(static_cast<unsigned char>(str.back()))) {
-    case 'K': return count << 10;
-    case 'M': return count << 20;
-    case 'G': return count << 30;
-    case 'T': return count << 40;
-    default: break;
+  if (unit.size() == 1) {
+    switch (std::toupper(static_cast<unsigned char>(unit[0]))) {
+      case 'K': return count << 10;
+      case 'M': return count << 20;
+      case 'G': return count << 30;
+      case 'T': return count << 40;
+      default: break;
+    }
   }
-  std::cout << "Unknown size string " << size_str << std::endl;
-  return 0;
+  throw fail();
 }
 
 std::string fylgje::bytes_to_size_string(int64_t bytes){

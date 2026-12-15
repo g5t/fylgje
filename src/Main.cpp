@@ -80,7 +80,7 @@ void print_licenses(const std::string & which){
 
 int main(int argc, const char *argv[]){
     args::ArgumentParser parser("fylgje - your mythical instrument follower",
-        "Times are UTC: YYYY-MM-DDThh:mm:ssZ, e.g. 2026-07-15T09:30:00Z.\n"
+        "Times are UTC: YYYY-MM-DDThh:mm:ss[.fff]Z, e.g. 2026-07-15T09:30:00Z.\n"
         "Durations are an integer with a unit: d, h, m, s, ms, us, ns;\n"
         "a bare number means seconds, e.g. 90m, 30s, 5400.\n"
         "Examples (TIME as above; add -b HOST:PORT or -f config.json):\n"
@@ -96,9 +96,7 @@ int main(int argc, const char *argv[]){
         {'v', "verbose"});
     args::Flag version_flag(parser, "version", "Print the fylgje version and exit", {'V', "version"});
 
-    auto now = std::time({});
-    char timeString[std::size("yyyy-mm-ddThh:mm:ssZ")];
-    std::strftime(std::data(timeString), std::size(timeString), "%FT%TZ", std::gmtime(&now));
+    const auto now = kafka::time::now_milliseconds();
     Configuration Config;
     Calibration calibration;
 
@@ -108,9 +106,9 @@ int main(int argc, const char *argv[]){
     args::ValueFlag<std::string> config_flag(parser, "config", "Kafka <configuration> JSON file: {\"KafkaParms\": [{\"<option>\": \"<value>\"}, ...]} entries passed to librdkafka.", {'k', "config"});
     args::ValueFlag<std::string> calibration_flag(parser, "calibration", "Detector calibration JSON file.", {'c', "calibration"});
     args::ValueFlag<std::string> output_flag(parser, "output", "Output HDF5 file path; must not already contain a /fylgje group (default: fylgje.h5).", {'o', "output"});
-    args::ValueFlag<std::string> from_flag(parser, "from", "Start time for accumulation, UTC as YYYY-MM-DDThh:mm:ssZ (default: now).", {"from"}, timeString);
-    args::ValueFlag<std::string> to_flag(parser, "to", "End time for accumulation, same format as --from; may lie in the future. CLI mode consumes until interrupted (Ctrl-C stops and saves) when omitted.", {"to"}, timeString);
-    args::ValueFlag<std::string> duration_flag(parser, "duration", "Duration for accumulation, e.g. 90m, 30s, or bare seconds; combines with exactly one of --from/--to.", {"duration"}, "1h");
+    args::ValueFlag<std::string> from_flag(parser, "from", "Start time for accumulation, UTC as YYYY-MM-DDThh:mm:ssZ (default: now).", {"from"});
+    args::ValueFlag<std::string> to_flag(parser, "to", "End time for accumulation, same format as --from; may lie in the future. CLI mode consumes until interrupted (Ctrl-C stops and saves) when omitted.", {"to"});
+    args::ValueFlag<std::string> duration_flag(parser, "duration", "Duration for accumulation, e.g. 90m, 30s, or bare seconds; combines with --from or --to, or alone to start now.", {"duration"});
     args::ValueFlag<std::string> write_flag(parser, "write-every",
         "Write buffered events to the output file at least every <write-every>, e.g. 30s, 5m, or a bare number"
         " of seconds (CLI mode; 0 disables the time trigger). While incremental writing is enabled it happens on"
@@ -153,76 +151,73 @@ int main(int argc, const char *argv[]){
       return 0;
     }
 
-    if (file_flag) {
-      if (auto file = args::get(file_flag); !file.empty()) {
-        Config.fromJsonFile(file);
-      }
-    }
-    if (broker_flag){
-      if (auto broker = args::get(broker_flag); !broker.empty()) {
-        Config.Kafka.Broker = broker;
-        if (fylgje::log::debug()) {
-          std::cout << fmt::format("Kafka broker overridden to {}\n", Config.Kafka.Broker);
-        }
-      }
-    }
-    if (topic_flag){
-      if (auto topic = args::get(topic_flag); !topic.empty()) {
-        Config.Kafka.Topic = topic;
-        if (fylgje::log::debug()) {
-          std::cout << fmt::format("Kafka topic overridden to {}\n", Config.Kafka.Topic);
-        }
-      }
-    }
-    if (config_flag){
-      if (auto config = args::get(config_flag); !config.empty()) {
-        Config.KafkaConfigFile = config;
-      }
-    }
-    if (calibration_flag){
-      if (auto calib = args::get(calibration_flag); !calib.empty()) {
-	try {
-	  calibration = from_json_file(calib);
-	} catch (const std::runtime_error& e) {
-	  std::cerr << e.what() << std::endl;
-	  return 1;
-	}
-      }
-    }
-
-    std::optional<std::string> output_file;
-    if (output_flag){
-      if (auto output = args::get(output_flag); !output.empty()) {
-        output_file = output;
-      }
-    }
-
-    kafka::time::milliseconds from_time{kafka::time::time_t_to_milliseconds(now)};
-    std::optional<kafka::time::milliseconds> to_time;
-
-    if (from_flag && to_flag && duration_flag) {
-      std::cout << "Setting all of from, to, and duration is likely to cause inconsistencies. Duration ignored\n";
-    }
-    if (from_flag) {
-      from_time = kafka::time::time_string_to_milliseconds(args::get(from_flag));
-    }
-    if (to_flag) {
-      to_time = kafka::time::time_string_to_milliseconds(args::get(to_flag));
-    }
-    if (duration_flag && (from_flag ^ to_flag)){
-      auto duration = kafka::time::duration_string_to_milliseconds(args::get(duration_flag));
-      if (to_time.has_value()){
-        from_time = to_time.value() - duration;
-      } else {
-        to_time = from_time + duration;
-      }
-    }
-
-    auto write_every = kafka::time::duration_string_to_milliseconds(args::get(write_flag));
-    auto write_buffer = fylgje::size_string_to_bytes(args::get(buffer_flag));
-
-    // setup failures (Kafka settings, output file) report and exit cleanly
+    // configuration, argument and setup failures report and exit cleanly
     try {
+      if (file_flag) {
+        if (auto file = args::get(file_flag); !file.empty()) {
+          Config.fromJsonFile(file);
+        }
+      }
+      if (broker_flag){
+        if (auto broker = args::get(broker_flag); !broker.empty()) {
+          Config.Kafka.Broker = broker;
+          if (fylgje::log::debug()) {
+            std::cout << fmt::format("Kafka broker overridden to {}\n", Config.Kafka.Broker);
+          }
+        }
+      }
+      if (topic_flag){
+        if (auto topic = args::get(topic_flag); !topic.empty()) {
+          Config.Kafka.Topic = topic;
+          if (fylgje::log::debug()) {
+            std::cout << fmt::format("Kafka topic overridden to {}\n", Config.Kafka.Topic);
+          }
+        }
+      }
+      if (config_flag){
+        if (auto config = args::get(config_flag); !config.empty()) {
+          Config.KafkaConfigFile = config;
+        }
+      }
+      if (calibration_flag){
+        if (auto calib = args::get(calibration_flag); !calib.empty()) {
+          calibration = from_json_file(calib);
+        }
+      }
+
+      std::optional<std::string> output_file;
+      if (output_flag){
+        if (auto output = args::get(output_flag); !output.empty()) {
+          output_file = output;
+        }
+      }
+
+      kafka::time::milliseconds from_time{now};
+      std::optional<kafka::time::milliseconds> to_time;
+
+      if (from_flag && to_flag && duration_flag) {
+        std::cerr << "fylgje: --duration cannot be combined with both --from and --to\n";
+        return 1;
+      }
+      if (from_flag) {
+        from_time = kafka::time::time_string_to_milliseconds(args::get(from_flag));
+      }
+      if (to_flag) {
+        to_time = kafka::time::time_string_to_milliseconds(args::get(to_flag));
+      }
+      if (duration_flag) {
+        // with --to the window ends there; otherwise it starts at --from (or now)
+        const auto duration = kafka::time::duration_string_to_milliseconds(args::get(duration_flag));
+        if (to_time.has_value()){
+          from_time = to_time.value() - duration;
+        } else {
+          to_time = from_time + duration;
+        }
+      }
+
+      const auto write_every = kafka::time::duration_string_to_milliseconds(args::get(write_flag));
+      const auto write_buffer = fylgje::size_string_to_bytes(args::get(buffer_flag));
+
       return fylgjeAppCli(Config, calibration, from_time, to_time, output_file,
                           events_flag, pixels_flag, histograms_flag, write_every,
                           args::get(verbose) >= 1, write_buffer);

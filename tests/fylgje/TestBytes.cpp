@@ -35,10 +35,11 @@ TEST(SizeStringTest, CaseAndTrailingB) {
 }
 
 TEST(SizeStringTest, Invalid) {
-  EXPECT_EQ(size_string_to_bytes(""), 0);
-  EXPECT_EQ(size_string_to_bytes("abc"), 0);   // must not throw
-  EXPECT_EQ(size_string_to_bytes("-5M"), 0);   // negative sizes are meaningless
-  EXPECT_EQ(size_string_to_bytes("12X"), 0);   // unknown suffix
+  EXPECT_EQ(size_string_to_bytes(""), 0); // not given
+  // negative sizes are meaningless; fractions would silently truncate
+  for (const auto * bad: {"abc", "-5M", "12X", "1.5G", "5MiB", "B"}) {
+    EXPECT_THROW(size_string_to_bytes(bad), std::invalid_argument) << bad;
+  }
 }
 
 TEST(SizeFormatTest, Formatting) {

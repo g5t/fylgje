@@ -12,7 +12,6 @@
 
 namespace kafka::time {
   std::time_t now_to_time_t();
-  std::time_t string_to_time_t(const std::string & time_str);
 
   // std::string time_t_to_string(std::time_t time);
 
@@ -22,7 +21,12 @@ namespace kafka::time {
   milliseconds now_milliseconds();
 
   milliseconds time_t_to_milliseconds(std::time_t time);
+  /// \brief parse UTC YYYY-MM-DDThh:mm:ss[.fff]Z
+  /// \throws std::invalid_argument for anything else
   milliseconds time_string_to_milliseconds(const std::string & time_str);
+  /// \brief parse a non-negative integer with an optional unit d, h, m, s, ms,
+  ///        us or ns (a bare number means seconds); "" yields 0
+  /// \throws std::invalid_argument for anything else, e.g. 1.5h or 5min
   milliseconds duration_string_to_milliseconds(const std::string & duration_str);
 
   /// \brief compact human-readable duration: 503ms, 3.4s, 12m03s, 1h02m03s

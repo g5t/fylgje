@@ -56,6 +56,7 @@ private:
   std::chrono::steady_clock::duration consume_time{0};
   std::chrono::steady_clock::duration write_time{0};
   int64_t flush_count{0};
+  bool failed_{false};
   std::optional<std::chrono::steady_clock::time_point> last_write_at;
 
   ess::network::CallbacksType callbacks{
@@ -169,6 +170,10 @@ public:
       }
       delete Msg;
       intent = status;
+      if (intent == Status::Failed) {
+        failed_ = true;
+        intent = Status::Halt;
+      }
       if (intent != Status::Halt && stop_flag != nullptr && stop_flag->load()) {
         break_progress_line();
         fmt::print("Stop requested; halting consumption\n");
@@ -205,6 +210,7 @@ public:
         } else if (the_clock_t::now() - last_activity > maximum_idle) {
           break_progress_line();
           fmt::print("No messages or partition EOFs for {} ms after the window closed; stopping\n", maximum_idle.count());
+          failed_ = true;
           intent = Status::Halt;
         }
       }
@@ -298,6 +304,10 @@ public:
   }
 
 
+  /// \brief run() stopped on a Kafka error, or on the idle safety net
+  [[nodiscard]] bool failed() const {
+    return failed_;
+  }
   [[nodiscard]] int64_t message_count() const {
     return total_ar51;
   }

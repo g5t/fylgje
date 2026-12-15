@@ -63,6 +63,8 @@ protected:
     config.Kafka.Broker = cluster.bootstraps();
     config.Kafka.Topic = topic;
     config.KafkaConfigFile = "";
+    // the mock answers every offsetsForTimes with -1 (see MockClusterSmoke)
+    config.Kafka.TimestampLookup = false;
   }
 
   /// \brief run a finite-window consumer to completion
@@ -166,6 +168,25 @@ TEST_F(ConsumerMockClusterTest, EmptyWindowAfterData) {
   EXPECT_EQ(messages, 0);
   EXPECT_EQ(readouts, 0);
   EXPECT_LT(seconds, 30.0);
+}
+
+/// With timestamp lookup, an offset of -1 means "no message at or after the
+/// start", so consumption starts at the high watermark and the retained data
+/// is never read; the mock's blanket -1 makes even a covering window empty
+TEST_F(ConsumerMockClusterTest, NoMessageAfterStartBeginsAtHighWatermark) {
+  config.Kafka.TimestampLookup = true;
+  const auto [messages, readouts, seconds] = run_window(stream.t0_ms - 1'000, stream.end_ms() + 1'000);
+  EXPECT_EQ(messages, 0);
+  EXPECT_EQ(readouts, 0);
+  EXPECT_LT(seconds, 30.0);
+}
+
+/// An unknown topic must fail at setup, not poll an empty assignment
+TEST_F(ConsumerMockClusterTest, UnknownTopicThrows) {
+  config.Kafka.Topic = "no-such-topic";
+  const auto sink = std::make_shared<CountingSink>();
+  EXPECT_THROW((ESSConsumer<CountingSink>{sink, config, kafka::time::milliseconds{stream.t0_ms}}),
+               std::runtime_error);
 }
 
 /// A window end in the future keeps the consumer alive until wall-clock

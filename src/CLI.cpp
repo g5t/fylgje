@@ -177,7 +177,7 @@ int fylgjeAppCli(
   fmt::print("messages_consumed={}\n", worker->message_count());
   fmt::print("readouts_processed={}\n", worker->event_count());
 
-  int exit_code{0};
+  int exit_code{worker->failed() ? 1 : 0};
   if (writer.has_value()) {
     // say how much output work remains when it will take noticeable time:
     // with large --write-buffer values the drain plus the final tail write

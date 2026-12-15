@@ -51,6 +51,7 @@ void Configuration::getKafkaConfig() {
       getVal("kafka", "enable.auto.commit", Kafka.EnableAutoCommit);
   Kafka.EnableAutoOffsetStore =
       getVal("kafka", "enable.auto.offset.store", Kafka.EnableAutoOffsetStore);
+  Kafka.TimestampLookup = getVal("kafka", "timestamp.lookup", Kafka.TimestampLookup);
 }
 
 void Configuration::getPlotConfig() {
@@ -77,6 +78,7 @@ void Configuration::print() {
   fmt::print("  fetch.message.max.bytes {}\n", Kafka.FetchMessagMaxBytes);
   fmt::print("  enable.auto.commit {}\n", Kafka.EnableAutoCommit);
   fmt::print("  enable.auto.offset.store {}\n", Kafka.EnableAutoOffsetStore);
+  fmt::print("  timestamp.lookup {}\n", Kafka.TimestampLookup);
   fmt::print("[Plot]\n");
   fmt::print("  WindowTitle {}\n", Plot.WindowTitle);
   fmt::print("  Clear periodically {}\n", Plot.ClearPeriodic);

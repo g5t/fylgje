@@ -14,7 +14,7 @@
 #include "KafkaTime.h"
 
 namespace ess::network {
-  enum Status {Continue, Update, Halt};
+  enum Status {Continue, Update, Halt, Failed};
   enum Start {Beginning, End, Time};
 
   struct PulseTimes {
@@ -163,7 +163,7 @@ namespace ess::network {
 /// \param callbacks type-mapped callbacks to handle the contents of an AR51 message
 /// \param window per-partition done-state; Halt is returned only when all
 ///        assigned partitions are done (or on a hard error)
-/// \return Update if data is processed, Continue if no data, or Halt if finished or errored
+/// \return Update if data is processed, Continue if no data, Halt if finished, or Failed on a Kafka error
   std::tuple<Status, uint32_t> handle_message(RdKafka::KafkaConsumer * consumer, int64_t early, int64_t late, const RdKafka::Message * message, CallbacksType & callbacks, PartitionWindow & window);
 
 /// \brief Main processing function for AR51 data

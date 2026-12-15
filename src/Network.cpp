@@ -18,6 +18,11 @@
 #include <sstream>
 
 using namespace ess::network;
+
+namespace {
+  // broker round trips during positioning; generous for remote brokers
+  constexpr int kafka_timeout_ms{5'000};
+}
 //
 // // Copied from daqlite - modified to not reinstantiate charset 'length' times
 // static std::string randomGroupString(const size_t length) {
@@ -97,14 +102,13 @@ static void set_topic_partition_offset(
   auto set_offset = [&](RdKafka::TopicPartition* tp) {
     int64_t low{0}, high{0};
     const auto partition = tp->partition();
-    auto resp = consumer->get_watermark_offsets(configuration.Kafka.Topic, partition, &low, &high);
-    if (resp != RdKafka::ERR_NO_ERROR) {
-      fmt::print("Failed remembering watermark offsets for {} (partition {}): {}\n", configuration.Kafka.Topic, partition, err2str(resp));
-    }
-    if (low == high) {
-      resp = consumer->query_watermark_offsets(configuration.Kafka.Topic, partition, &low, &high, 1000);
-      if (resp != RdKafka::ERR_NO_ERROR) {
-        fmt::print("Failed retrieving watermark offsets for {} (partition {}): {}\n", configuration.Kafka.Topic, partition, err2str(resp));
+    // the cached values are absent before any fetch; ask the broker then
+    if (consumer->get_watermark_offsets(configuration.Kafka.Topic, partition, &low, &high) != RdKafka::ERR_NO_ERROR
+        || low == high) {
+      if (const auto resp = consumer->query_watermark_offsets(configuration.Kafka.Topic, partition, &low, &high, kafka_timeout_ms);
+          resp != RdKafka::ERR_NO_ERROR) {
+        throw std::runtime_error(fmt::format("Failed retrieving watermark offsets for {} (partition {}): {}",
+                                             configuration.Kafka.Topic, partition, err2str(resp)));
       }
     }
     tp->set_offset(start == Start::Beginning ? low : start == Start::End ? high : ms_since_utc_epoch);
@@ -123,17 +127,25 @@ static void set_topic_partition_offset(
 
   if (start == Start::Time){
     // now handle converting a time to an offset
-    if (const auto resp = consumer->offsetsForTimes(tps, 1000); resp != RdKafka::ERR_NO_ERROR){
-      fmt::print("Failed retrieving soonest offset after {} for {}:  {}\n",
-                 ms_since_utc_epoch, configuration.Kafka.Topic, err2str(resp));
+    // on failure tp->offset() would still hold the timestamp, which assign()
+    // would take as an (out-of-range) offset
+    if (const auto resp = consumer->offsetsForTimes(tps, kafka_timeout_ms); resp != RdKafka::ERR_NO_ERROR){
+      throw std::runtime_error(fmt::format("Failed retrieving soonest offset after {} for {}: {}",
+                                           ms_since_utc_epoch, configuration.Kafka.Topic, err2str(resp)));
     }
-    // A negative offset means either no message at-or-after the requested
-    // time, or a broker without timestamp lookup (librdkafka's mock cluster).
-    // Fall back to the low watermark: handle_message drops out-of-window
-    // messages by timestamp, so this is correct either way.
     for (const auto tp: tps){
+      if (tp->err() != RdKafka::ERR_NO_ERROR) {
+        throw std::runtime_error(fmt::format("Failed retrieving soonest offset after {} for {} partition {}: {}",
+                                             ms_since_utc_epoch, configuration.Kafka.Topic, tp->partition(), err2str(tp->err())));
+      }
+      // A negative offset means no message at or after the requested time
+      // (always the case for "from now"): start at the high watermark rather
+      // than reading and dropping all retained data. A broker without
+      // timestamp lookup answers -1 for every time; there start at the low
+      // watermark, since handle_message drops out-of-window messages anyway.
       if (tp->offset() < 0) {
-        tp->set_offset(low_high.at(tp->partition()).first);
+        const auto & [low, high] = low_high.at(tp->partition());
+        tp->set_offset(configuration.Kafka.TimestampLookup ? high : low);
       }
     }
   }
@@ -163,13 +175,13 @@ void ess::network::set_consumer_offset(
   RdKafka::Metadata *metadata_ptr{nullptr};
   std::vector<int32_t> partitions;
 
-  auto resp = consumer->metadata(true, only_rkt, &metadata_ptr, 1000);
-  if (resp != RdKafka::ERR_NO_ERROR) {
-    fmt::print("Failed retrieving metadata: {}\n", err2str(resp));
+  if (const auto resp = consumer->metadata(true, only_rkt, &metadata_ptr, kafka_timeout_ms);
+      resp != RdKafka::ERR_NO_ERROR || metadata_ptr == nullptr) {
+    delete metadata_ptr;
+    throw std::runtime_error(fmt::format("Failed retrieving metadata from {}: {}",
+                                         configuration.Kafka.Broker, err2str(resp)));
   }
-  if (metadata_ptr == nullptr) {
-    fmt::print("metadata_ptr still NULL\n");
-  } else {
+  {
     const auto topic_metadata = metadata_ptr->topics();
     const auto debug = fylgje::log::debug();
     if (debug) {
@@ -194,6 +206,11 @@ void ess::network::set_consumer_offset(
       }
     }
     delete metadata_ptr;
+  }
+  if (partitions.empty()) {
+    // an unknown topic would otherwise poll forever with nothing assigned
+    throw std::runtime_error(fmt::format("Topic {} has no partitions on {}",
+                                         configuration.Kafka.Topic, configuration.Kafka.Broker));
   }
 
   std::vector<RdKafka::TopicPartition*> tps;
@@ -326,7 +343,7 @@ std::tuple<Status, uint32_t> ess::network::handle_message(
     }
     default:
       fmt::print("Consume failed: {}\n", message->errstr());
-      return {Halt, 0};
+      return {Failed, 0};
   }
 }
 

@@ -63,6 +63,11 @@ public:
     std::string FetchMessagMaxBytes{"10000000"};
     std::string EnableAutoCommit{"false"};
     std::string EnableAutoOffsetStore{"false"};
+    /// whether the broker maps timestamps to offsets (offsetsForTimes). When
+    /// it does, a time with no message at or after it starts at the high
+    /// watermark; when it does not (e.g. librdkafka's mock cluster) every
+    /// lookup answers -1, so start at the low watermark and filter by timestamp
+    bool TimestampLookup{true};
   };
 
   struct Plot {

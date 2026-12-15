@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include "Configuration.h"
 #include "ar51_readout_data_generated.h"
@@ -37,7 +38,16 @@ public:
   using Start = ess::network::Start;
 private:
   Configuration & configuration;
-  RdKafka::KafkaConsumer * mConsumer {nullptr};
+  /// \brief closes, then deletes, the librdkafka consumer
+  struct ConsumerCloser {
+    void operator()(RdKafka::KafkaConsumer * consumer) const {
+      consumer->close();
+      delete consumer;
+    }
+  };
+  // a unique_ptr, not a destructor, so the consumer is also released when a
+  // constructor throws after setup() (e.g. an unknown topic)
+  std::unique_ptr<RdKafka::KafkaConsumer, ConsumerCloser> mConsumer;
   int64_t earliest_timestamp{-1}, latest_timestamp{-1};
   ptr_t histograms;
   /// \brief loadable Kafka-specific configuration
@@ -103,23 +113,27 @@ public:
   };
 
 
+  // callbacks are bound to this: neither copyable nor movable
+  ESSConsumer(const ESSConsumer &) = delete;
+  ESSConsumer & operator=(const ESSConsumer &) = delete;
+
   /// \brief wrapper function for librdkafka consumer
   RdKafka::Message *consume() const { return mConsumer->consume(1000); }
 
 
   [[maybe_unused]] void consumeAll() const {
-    ess::network::consume_all(configuration, mConsumer);
+    ess::network::consume_all(configuration, mConsumer.get());
   }
   void consumeForever() {
     latest_timestamp = -1;
   }
   void consumeFrom(const std::optional<kafka_time_t> ms_since_utc_epoch){
-    earliest_timestamp = ess::network::consume_from(configuration, mConsumer, ms_since_utc_epoch);
-    window.reset(mConsumer);
+    earliest_timestamp = ess::network::consume_from(configuration, mConsumer.get(), ms_since_utc_epoch);
+    window.reset(mConsumer.get());
   }
   void consumeUntil(const std::optional<kafka_time_t> ms_since_utc_epoch){
-    latest_timestamp = ess::network::consume_until(configuration, mConsumer, earliest_timestamp, ms_since_utc_epoch);
-    window.reset(mConsumer);
+    latest_timestamp = ess::network::consume_until(configuration, mConsumer.get(), earliest_timestamp, ms_since_utc_epoch);
+    window.reset(mConsumer.get());
   }
 
   /// \brief bound on how long run() may go without any message or EOF once
@@ -163,7 +177,7 @@ public:
     while (intent != Status::Halt) {
       const auto consume_start = the_clock_t::now();
       const auto Msg = consume();
-      auto [status, ar51s, bad] = ess::network::handle_message(mConsumer, earliest_timestamp, latest_timestamp, Msg, callbacks, window);
+      auto [status, ar51s, bad] = ess::network::handle_message(mConsumer.get(), earliest_timestamp, latest_timestamp, Msg, callbacks, window);
       consume_time += the_clock_t::now() - consume_start;
       total_ar51 += ar51s;
       bad_message_count += bad;
@@ -357,7 +371,7 @@ private:
 
   void setup() {
     kafkaConfig = KafkaConfig(configuration.KafkaConfigFile).CfgParms;
-    mConsumer = ess::network::subscribe_topic(configuration, kafkaConfig); // throws on failure
+    mConsumer.reset(ess::network::subscribe_topic(configuration, kafkaConfig)); // throws on failure
     // positioning (offset lookup + assign) happens in consumeFrom
   }
 

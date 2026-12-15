@@ -26,10 +26,11 @@ namespace {
   std::atomic<bool> cli_interrupted{false};
 }
 
-/// \brief SIGINT: request a graceful stop; a second Ctrl-C terminates immediately
-extern "C" void fylgje_cli_on_sigint(int) {
+/// \brief SIGINT/SIGTERM: request a graceful stop (save and close the file);
+///        a second signal of the same kind terminates immediately
+extern "C" void fylgje_cli_on_signal(int sig) {
   cli_interrupted.store(true);
-  std::signal(SIGINT, SIG_DFL);
+  std::signal(sig, SIG_DFL);
 }
 
 int fylgjeAppCli(
@@ -165,10 +166,17 @@ int fylgjeAppCli(
 
   cli_interrupted.store(false);
   worker->setStopFlag(&cli_interrupted);
-  const auto previous_handler = std::signal(SIGINT, fylgje_cli_on_sigint);
+  // SIGTERM too: timeout, kill and systemd would otherwise skip the save and
+  // leave an SWMR file unclosed
+  const auto previous_int = std::signal(SIGINT, fylgje_cli_on_signal);
+  const auto previous_term = std::signal(SIGTERM, fylgje_cli_on_signal);
   worker->run();
-  std::signal(SIGINT, previous_handler == SIG_ERR ? SIG_DFL : previous_handler);
-  if (cli_interrupted.load()) {
+  std::signal(SIGINT, previous_int == SIG_ERR ? SIG_DFL : previous_int);
+  std::signal(SIGTERM, previous_term == SIG_ERR ? SIG_DFL : previous_term);
+  // a failed write also raises the flag, to stop consumption promptly
+  if (writer.has_value() && writer->failed()) {
+    fmt::print("Writing failed; stopped consuming\n");
+  } else if (cli_interrupted.load()) {
     fmt::print("Interrupted; saving collected data\n");
   }
 

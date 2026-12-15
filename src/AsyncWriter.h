@@ -55,6 +55,8 @@ namespace bifrost::data {
     ///        used from the calling thread again
     void finish();
 
+    /// \brief a write has failed (until finish() rethrows it)
+    [[nodiscard]] bool failed() const;
     /// \brief batches not yet fully written (queued plus any in progress)
     [[nodiscard]] std::size_t pending_batches() const;
     /// \brief completed batch writes

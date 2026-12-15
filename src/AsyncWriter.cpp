@@ -94,6 +94,11 @@ void AsyncWriter::loop(){
   }
 }
 
+bool AsyncWriter::failed() const {
+  std::lock_guard lock(mutex);
+  return error != nullptr;
+}
+
 std::size_t AsyncWriter::pending_batches() const {
   std::lock_guard lock(mutex);
   return queue.size() + (writing ? 1 : 0);

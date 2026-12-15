@@ -138,8 +138,13 @@ TEST_F(AsyncWriterTest, WriteFailureSurfaces) {
   std::atomic<bool> stop{false};
   AsyncWriter writer{*data, &stop, 2};
   writer.enqueue({std::move(batch), {}});
-  EXPECT_THROW(writer.finish(), std::runtime_error);
+  // the write fails on the writer thread, which records the error, then raises the flag
+  for (int i = 0; i < 500 && !stop.load(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{10});
+  }
   EXPECT_TRUE(stop.load());
+  EXPECT_TRUE(writer.failed()); // lets the CLI tell a failure from an interrupt
+  EXPECT_THROW(writer.finish(), std::runtime_error);
   EXPECT_NO_THROW(writer.finish()); // errors are reported once
 }
 

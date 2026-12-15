@@ -21,6 +21,7 @@
 #include "KafkaConfig.h"
 #include "KafkaTime.h"
 #include "Network.h"
+#include "Verbosity.h"
 
 std::tuple<double, uint32_t, uint32_t> frame_time(const ess::network::PulseTimes * header, uint32_t high, uint32_t low);
 
@@ -162,9 +163,10 @@ public:
     while (intent != Status::Halt) {
       const auto consume_start = the_clock_t::now();
       const auto Msg = consume();
-      auto [status, ar51s] = ess::network::handle_message(mConsumer, earliest_timestamp, latest_timestamp, Msg, callbacks, window);
+      auto [status, ar51s, bad] = ess::network::handle_message(mConsumer, earliest_timestamp, latest_timestamp, Msg, callbacks, window);
       consume_time += the_clock_t::now() - consume_start;
       total_ar51 += ar51s;
+      bad_message_count += bad;
       if (Msg->err() != RdKafka::ERR__TIMED_OUT) {
         last_activity = the_clock_t::now();
       }
@@ -227,16 +229,18 @@ public:
     while (BytesLeft >= static_cast<int>(bytes)) {
       if (auto * crd = reinterpret_cast<const ess::network::CAENReadout *>(Readout); crd->FEN != 0){
         // FIXME: this is BIFROST specific; other instruments actually use their FEN counter -- remove or make flexible
-        printf("FEN %u, Length %u, HighTime %u, LowTime %u, Flags %u, Group %u\n",
-               crd->FEN, crd->Length, crd->HighTime, crd->LowTime, crd->Flags_OM, crd->Group);
+        if (fylgje::log::debug()) {
+          printf("FEN %u, Length %u, HighTime %u, LowTime %u, Flags %u, Group %u\n",
+                 crd->FEN, crd->Length, crd->HighTime, crd->LowTime, crd->Flags_OM, crd->Group);
+        }
         ++bad_readout_count;
       } else {
         auto [time, h, l] = frame_time(header, crd->HighTime, crd->LowTime);
         histograms->add(crd->Fiber, crd->Group, crd->A, crd->B, time, h, l);
+        ++processed;
       }
       BytesLeft -= bytes;
       Readout += bytes;
-      ++processed;
     }
     if (BytesLeft) {
       // printf("CAEN readout message has %d extra bytes at the end\n", BytesLeft);
@@ -260,8 +264,11 @@ public:
       const auto hybrid = vmm->VMM >> 1;
       const auto asic = vmm->VMM & 1;
       const auto channel = vmm->Channel;
-      fmt::print("Ring {}, FEN {}, Hybrid {}, ASIC {}, Channel {}, Time {:.6f}, High {}, Low {}\n",
-                 ring, fen, hybrid, asic, channel, time, h, l);
+      // not stored: printed for inspection with -vv only
+      if (fylgje::log::debug()) {
+        fmt::print("Ring {}, FEN {}, Hybrid {}, ASIC {}, Channel {}, Time {:.6f}, High {}, Low {}\n",
+                   ring, fen, hybrid, asic, channel, time, h, l);
+      }
 
       BytesLeft -= bytes;
       Readout += bytes;
@@ -287,8 +294,11 @@ public:
       const auto fen = cdt->FEN;
       const auto cathode = cdt->Cathode;
       const auto anode = cdt->Anode;
-      fmt::print("Ring {}, FEN {}, Cathode {}, Anode {}, Time {:.6f}, High {}, Low {}\n",
-                 ring, fen, cathode, anode, time, h, l);
+      // not stored: printed for inspection with -vv only
+      if (fylgje::log::debug()) {
+        fmt::print("Ring {}, FEN {}, Cathode {}, Anode {}, Time {:.6f}, High {}, Low {}\n",
+                   ring, fen, cathode, anode, time, h, l);
+      }
 
       BytesLeft -= bytes;
       Readout += bytes;
@@ -310,6 +320,9 @@ public:
   }
   [[nodiscard]] int64_t message_count() const {
     return total_ar51;
+  }
+  [[nodiscard]] int64_t bad_messages() const {
+    return bad_message_count;
   }
   [[nodiscard]] int64_t event_count() const {
     return good_readout_count;

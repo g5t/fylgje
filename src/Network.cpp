@@ -284,7 +284,7 @@ int64_t ess::network::consume_until(
   return since_epoch.has_value() ? since_epoch.value().count() : -1;
 }
 
-std::tuple<Status, uint32_t> ess::network::handle_message(
+std::tuple<Status, uint32_t, uint32_t> ess::network::handle_message(
     RdKafka::KafkaConsumer * consumer,
     const int64_t early, const int64_t late,
     const RdKafka::Message * message,
@@ -293,13 +293,13 @@ std::tuple<Status, uint32_t> ess::network::handle_message(
 ) {
   switch (message->err()) {
     case RdKafka::ERR__TIMED_OUT:
-      return {Continue, 0};
+      return {Continue, 0, 0};
 
     case RdKafka::ERR_NO_ERROR: {
       const auto partition = message->partition();
       if (window.is_done(partition)) {
         // straggler from a partition already past the window end
-        return {Continue, 0};
+        return {Continue, 0, 0};
       }
       window.clear_eof(partition); // new data: no longer caught up
       if (const auto message_timestamp = message->timestamp().timestamp; late >= 0 && message_timestamp >= late) {
@@ -310,40 +310,45 @@ std::tuple<Status, uint32_t> ess::network::handle_message(
             RdKafka::TopicPartition::create(message->topic_name(), partition)};
         consumer->pause(tp);
         RdKafka::TopicPartition::destroy(tp);
-        return {window.all_done() ? Halt : Continue, 0};
+        return {window.all_done() ? Halt : Continue, 0, 0};
       } else if (message_timestamp < early && early >= 0 && message_timestamp >= 0) {
         // seen when the seek fell back to the low watermark; drop silently
-        return {Continue, 0};
+        return {Continue, 0, 0};
       }
-      if (!RawReadoutMessageBufferHasIdentifier(message->payload())) {
+      // verifying also checks the identifier and that every offset, and the
+      // raw_data vector, lie inside the payload
+      flatbuffers::Verifier verifier(static_cast<const uint8_t *>(message->payload()), message->len());
+      if (message->payload() == nullptr || !VerifyRawReadoutMessageBuffer(verifier)) {
         if (fylgje::log::debug()) {
-          fmt::print("Not a ar51 Kafka message!\n");
+          fmt::print("Not a valid ar51 Kafka message\n");
         }
-        return {Continue, 0};
+        return {Continue, 0, 1};
       }
       auto [count, bad] = process_AR51_data(message, callbacks);
-      return {count ? Update : Continue, 1}; // whether or not it had events, this is an AR51 message
+      // whether or not it had events, this is an AR51 message; bad ones are
+      // also counted in the end-of-run bad-message total
+      return {count ? Update : Continue, 1, bad};
     }
     case RdKafka::ERR__PARTITION_EOF: {
       if (late < 0) {
         // live mode: the partition may receive more data, keep polling
-        return {Continue, 0};
+        return {Continue, 0, 0};
       }
       if (kafka::time::now_milliseconds().count() < late) {
         // the window is still open: this partition is caught up for now, but
         // in-window messages may yet arrive -- keep polling
         window.mark_eof(message->partition());
-        return {Continue, 0};
+        return {Continue, 0, 0};
       }
       window.mark_done(message->partition());
       if (fylgje::log::debug()) {
         fmt::print("Reached end of partition {}\n", message->partition());
       }
-      return {window.all_done() ? Halt : Continue, 0};
+      return {window.all_done() ? Halt : Continue, 0, 0};
     }
     default:
       fmt::print("Consume failed: {}\n", message->errstr());
-      return {Failed, 0};
+      return {Failed, 0, 0};
   }
 }
 
@@ -352,7 +357,15 @@ std::tuple<Status, uint32_t> ess::network::handle_message(
 std::tuple<uint32_t, uint32_t> ess::network::process_AR51_data(const RdKafka::Message *Msg, CallbacksType & callbacks) {
   // First check header
   const auto & RawReadoutMsg = GetRawReadoutMessage(Msg->payload());
-  const auto MsgSize = static_cast<int>(RawReadoutMsg->raw_data()->size());
+  const auto * raw_data = RawReadoutMsg->raw_data();
+  // the header is read in place: it must fit before it is looked at
+  if (raw_data == nullptr || raw_data->size() < sizeof(struct PacketHeaderV0)) {
+    if (fylgje::log::debug()) {
+      printf("Readout shorter than its header\n");
+    }
+    return {0, 1};
+  }
+  const auto MsgSize = static_cast<int>(raw_data->size());
   auto * Header = reinterpret_cast<const struct PacketHeaderV0 *>(RawReadoutMsg->raw_data()->Data());
   if ((Header->CookieAndType & 0xffffff) != 0x535345) {
     // per-message: gated so a stream of foreign packets cannot flood stdout
@@ -374,7 +387,7 @@ std::tuple<uint32_t, uint32_t> ess::network::process_AR51_data(const RdKafka::Me
   } else {
     common_header_length = sizeof(struct PacketHeaderV0);
   }
-  if (MsgSize == static_cast<int>(common_header_length)) {
+  if (MsgSize <= static_cast<int>(common_header_length)) {
     return {0, 1};
   }
 

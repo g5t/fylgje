@@ -30,6 +30,11 @@ int bifrost::data::hist_p(int x, int shift, int bins){
 int bifrost::data::hist_t(double x, int bins){
   // time at ESS resets every 1/14 Hz ~= 70 msec.
   // find the modulus and bin that range
+  if (x < 0) {
+    // frame_time's marker for an event before both pulses; static_cast<int>
+    // would otherwise truncate a small negative fraction to bin 0
+    return -1;
+  }
   double period = 1.0 / 14.0;
   auto frac = fmod(x, period) / period;
   auto y = static_cast<int>(frac * bins);
@@ -40,12 +45,13 @@ int bifrost::data::hist_t(double x, int bins){
 int bifrost::data::hist_x(int a, int b, int bins){
   int num = a - b;
   int den = a + b;
+  // -1 (invalid), not false: false is bin 0, which the callers accept
   if (den == 0) {
-    return false;
+    return -1;
   }
   double ratio = static_cast<double>(num) / static_cast<double>(den);
   if (ratio < -1.0 || ratio > 1.0) {
-    return false;
+    return -1;
   }
   // full range is (-1, 1) so shift up by 1, multiply by 512 and convert to an integer
   auto x = static_cast<int>((ratio + 1.0) / 2.0 * (bins - 1));

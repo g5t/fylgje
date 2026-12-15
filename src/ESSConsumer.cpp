@@ -15,7 +15,9 @@
  * @param header Header reference times for this and the previous ticks
  * @param high Event reference time integer seconds since epoch
  * @param low Event reference time 88.053 MHz ticks since high
- * @return A positive double representing the time in seconds since _a_ reference time
+ * @return The time in seconds since the latest pulse at or before the event, with that pulse's
+ *         (high, low); an event before both pulses gets time -1 and pulse (0, 0), which the
+ *         histograms reject and the stored events keep as a marker
  */
 std::tuple<double, uint32_t, uint32_t> frame_time(const ess::network::PulseTimes * header, uint32_t high, uint32_t low){
   auto converter = [high,low](const uint32_t h, const uint32_t l) {
@@ -25,20 +27,17 @@ std::tuple<double, uint32_t, uint32_t> frame_time(const ess::network::PulseTimes
     const auto diff = static_cast<int>(low)-static_cast<int>(l);
     return static_cast<double>(high-h) + static_cast<double>(diff) / ticks;
   };
-  double time{0.};
+  double time{-1.};
   uint32_t p_hi{0}, p_lo{0};
-  if (high > header->PulseHigh || (high == header->PulseHigh && low > header->PulseLow)){
+  // an event exactly at a pulse time belongs to that pulse, at time 0
+  if (high > header->PulseHigh || (high == header->PulseHigh && low >= header->PulseLow)){
     time =  converter(header->PulseHigh, header->PulseLow);
     p_hi = header->PulseHigh;
     p_lo = header->PulseLow;
-  } else if (high > header->PrevPulseHigh || (high == header->PrevPulseHigh && low > header->PrevPulseLow)){
+  } else if (high > header->PrevPulseHigh || (high == header->PrevPulseHigh && low >= header->PrevPulseLow)){
     time = converter(header->PrevPulseHigh, header->PrevPulseLow);
     p_hi = header->PrevPulseHigh;
     p_lo = header->PrevPulseLow;
-  } else {
-    // Hopefully impossible case
-    p_hi = 0;
-    p_lo = 0;
   }
   return {time, p_hi, p_lo};
 }

@@ -14,6 +14,7 @@ add_executable(fylgje_mock_tests
         fylgje/SyntheticData.h
         fylgje/MockKafkaCluster.h
         fylgje/TestAsyncWriter.cpp
+        fylgje/TestBinning.cpp
         fylgje/TestBytes.cpp
         fylgje/TestCalibration.cpp
         fylgje/TestConsumerMockCluster.cpp

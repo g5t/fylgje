@@ -42,7 +42,11 @@ def _open(path):
 
 
 def events(path, group='fylgje'):
-    """All captured events as a numpy structured array with extra ``arc`` and ``triplet`` fields"""
+    """All captured events as a numpy structured array with extra ``arc`` and ``triplet`` fields
+
+    ``time`` is seconds since the event's pulse; -1 marks an event earlier than both pulses
+    in its packet header, which the histograms exclude.
+    """
     with _open(path) as f:
         messages = f[group]['events']['messages'][()]
     out = np.empty(messages.shape, dtype=messages.dtype.descr + [('arc', 'i4'), ('triplet', 'i4')])
@@ -73,6 +77,8 @@ def position_histogram(path, arc, triplet, bins=BINS_1D, group='fylgje'):
     Uses the events when the file has them, else the 'everything' x histogram.
     That histogram bins x = (a-b)/(a+b) = 2 pos - 1 as int((x+1)/2 * (BINS_1D-1)),
     so bin k covers pos in [k, k+1) / (BINS_1D-1) and ``bins`` is ignored.
+    fylgje-cli v0.1.0 also counted events with a+b == 0 or pos outside [0, 1] in bin 0,
+    which the events path drops.
 
     :returns: (counts, edges) with len(edges) == len(counts) + 1
     """

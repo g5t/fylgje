@@ -17,6 +17,19 @@ namespace ess::network {
   enum Status {Continue, Update, Halt, Failed};
   enum Start {Beginning, End, Time};
 
+  /// What handle_message did with one Kafka message
+  struct Handled {
+    Status status;
+    uint32_t ar51{0}; ///< AR51 messages seen, 0 or 1
+    uint32_t bad{0};  ///< bad messages seen, 0 or 1
+  };
+
+  /// What process_AR51_data found in one AR51 message
+  struct Processed {
+    uint32_t events{0}; ///< events processed from the message
+    uint32_t bad{0};    ///< 1 if the message was bad, else 0
+  };
+
   struct PulseTimes {
     uint32_t PulseHigh;
     uint32_t PulseLow;
@@ -163,12 +176,11 @@ namespace ess::network {
 /// \param callbacks type-mapped callbacks to handle the contents of an AR51 message
 /// \param window per-partition done-state; Halt is returned only when all
 ///        assigned partitions are done (or on a hard error)
-/// \return (Update if data is processed, Continue if no data, Halt if finished, or Failed on a Kafka error;
-///          AR51 messages seen, 0 or 1; bad messages seen, 0 or 1)
-  std::tuple<Status, uint32_t, uint32_t> handle_message(RdKafka::KafkaConsumer * consumer, int64_t early, int64_t late, const RdKafka::Message * message, CallbacksType & callbacks, PartitionWindow & window);
+/// \return Update if data is processed, Continue if no data, Halt if finished,
+///         or Failed on a Kafka error; with the AR51 and bad message counts
+  Handled handle_message(RdKafka::KafkaConsumer * consumer, int64_t early, int64_t late, const RdKafka::Message * message, CallbacksType & callbacks, PartitionWindow & window);
 
 /// \brief Main processing function for AR51 data
-/// \return (number of processed events _in_ the message, 1 if the message was bad else 0)
-  std::tuple<uint32_t, uint32_t> process_AR51_data(const RdKafka::Message * Msg, CallbacksType & callbacks);
+  Processed process_AR51_data(const RdKafka::Message * Msg, CallbacksType & callbacks);
 
 }

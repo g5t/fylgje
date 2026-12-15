@@ -171,15 +171,15 @@ public:
     while (intent != Status::Halt) {
       const auto consume_start = the_clock_t::now();
       const auto Msg = consume();
-      auto [status, ar51s, bad] = ess::network::handle_message(mConsumer.get(), earliest_timestamp, latest_timestamp, Msg, callbacks, window);
+      const auto handled = ess::network::handle_message(mConsumer.get(), earliest_timestamp, latest_timestamp, Msg, callbacks, window);
       consume_time += the_clock_t::now() - consume_start;
-      total_ar51 += ar51s;
-      bad_message_count += bad;
+      total_ar51 += handled.ar51;
+      bad_message_count += handled.bad;
       if (Msg->err() != RdKafka::ERR__TIMED_OUT) {
         last_activity = the_clock_t::now();
       }
       delete Msg;
-      intent = status;
+      intent = handled.status;
       if (intent == Status::Failed) {
         failed_ = true;
         intent = Status::Halt;

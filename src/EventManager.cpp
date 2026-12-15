@@ -11,9 +11,8 @@
 
 bool bifrost::data::EventManager::add(const bifrost::message_t & message){
   if (store_events) {
-    if (messages.capacity() - messages.size() < 1) {
-      messages.reserve(messages.capacity() ? 10 * messages.capacity() : 10000u);
-    }
+    // the vector's own geometric growth: a x10 reserve could hold ten times
+    // --write-buffer, and take_messages() restarts the capacity anyway
     messages.push_back(message);
   }
 

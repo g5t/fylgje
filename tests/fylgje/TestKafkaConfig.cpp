@@ -98,4 +98,23 @@ TEST(SubscribeTopic, AcceptedSettingsCreateConsumer) {
   EXPECT_NE(consumer, nullptr);
 }
 
+
+/// Only instrument/name, kafka/broker and kafka/topic are required: a file
+/// without the optional keys, or whole groups, keeps the defaults
+TEST_F(KafkaConfigTest, ConfigurationOptionalKeysMayBeMissing) {
+  write_config(R"({"instrument": {"name": "bifrost"},
+                   "kafka": {"broker": "localhost:9092", "topic": "t"}})");
+  Configuration config;
+  ASSERT_NO_THROW(config.fromJsonFile(config_path.string()));
+  EXPECT_EQ(config.Kafka.Topic, "t");
+  EXPECT_EQ(config.Instrument.pixels_per_unit, 100);
+  EXPECT_TRUE(config.Kafka.TimestampLookup);
+}
+
+/// A missing required key is reported, not undefined behaviour
+TEST_F(KafkaConfigTest, ConfigurationRequiredKeyMissingThrows) {
+  write_config(R"({"instrument": {"name": "bifrost"}, "kafka": {"broker": "localhost:9092"}})");
+  Configuration config;
+  EXPECT_THROW(config.fromJsonFile(config_path.string()), std::runtime_error);
+}
 }

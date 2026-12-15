@@ -94,7 +94,9 @@ template <typename T>
 T Configuration::getVal(std::string Group, std::string Option, T Default, const bool Throw) const {
   T ConfigVal;
   try {
-    ConfigVal = JsonObj[Group][Option];
+    // at(), not []: on a const json, [] with a missing key is undefined
+    // behaviour (an assertion in debug builds), not a catchable exception
+    ConfigVal = JsonObj.at(Group).at(Option);
   } catch (nlohmann::json::exception &e) {
     if (Throw) {
       fmt::print("Missing [{}][{}] configuration\n", Group, Option);

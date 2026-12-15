@@ -15,7 +15,25 @@ bool bifrost::data::EventManager::add(const bifrost::message_t & message){
     // --write-buffer, and take_messages() restarts the capacity anyway
     messages.push_back(message);
   }
+  return tally(message);
+}
 
+bool bifrost::data::EventManager::add(std::vector<message_t> && batch){
+  bool ok{true};
+  for (const auto & message: batch) {
+    ok &= tally(message);
+  }
+  if (store_events) {
+    if (messages.empty()) {
+      messages = std::move(batch);
+    } else {
+      messages.insert(messages.end(), batch.begin(), batch.end());
+    }
+  }
+  return ok;
+}
+
+bool bifrost::data::EventManager::tally(const bifrost::message_t & message){
   const auto arc_ = bifrost::arc(message.group);
   const auto triplet_ = bifrost::triplet(message.fiber, message.group);
   const auto allowed = pixel_manager.includes(arc_, triplet_, message.a, message.b);
@@ -26,7 +44,7 @@ bool bifrost::data::EventManager::add(const bifrost::message_t & message){
 }
 
 bool bifrost::data::EventManager::add(const int fiber, const int group, const int a, const int b, const double time, const uint32_t high, const uint32_t low){
-  return add({fiber, group, a, b, time, high, low});
+  return add(message_t{fiber, group, a, b, time, high, low});
 }
 
 

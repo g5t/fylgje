@@ -22,14 +22,19 @@ using fylgje::test::MockKafkaCluster;
 using fylgje::test::SyntheticMessage;
 using fylgje::test::SyntheticStream;
 
-/// \brief Minimal EventManager stand-in: counts what parseCAENData accepts
-struct CountingSink {
-  int64_t readouts{0};
-  void add(int /*fiber*/, int /*group*/, int /*a*/, int /*b*/,
-           double /*time*/, uint32_t /*high*/, uint32_t /*low*/) {
-    ++readouts;
+using ms = std::chrono::milliseconds;
+
+/// \brief pull batches until consumption finishes
+/// \return the number of events received, which must match the consumer's count
+int64_t drain(ESSConsumer & consumer, const std::size_t max_events = 1 << 16,
+              const ms timeout = ms{1'000}) {
+  int64_t received{0};
+  while (const auto batch = consumer.next_batch(max_events, timeout)) {
+    received += static_cast<int64_t>(batch->size());
   }
-};
+  EXPECT_EQ(received, consumer.event_count());
+  return received;
+}
 
 void produce_stream(const std::string & brokers, const std::string & topic,
                     const std::vector<SyntheticMessage> & messages) {
@@ -70,16 +75,13 @@ protected:
   /// \brief run a finite-window consumer to completion
   /// \return (ar51 message count, accepted readout count, wall-clock seconds)
   std::tuple<int64_t, int64_t, double> run_window(const int64_t from_ms, const int64_t to_ms) {
-    const auto sink = std::make_shared<CountingSink>();
     const auto start = std::chrono::steady_clock::now();
-    ESSConsumer<CountingSink> consumer{sink, config,
-                                       kafka::time::milliseconds{from_ms},
-                                       kafka::time::milliseconds{to_ms}};
-    consumer.setMaximumIdle(std::chrono::milliseconds{5'000});
-    consumer.run();
+    ESSConsumer consumer{config, kafka::time::milliseconds{from_ms}, kafka::time::milliseconds{to_ms}};
+    consumer.setMaximumIdle(ms{5'000});
+    const auto readouts = drain(consumer);
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
-    EXPECT_EQ(consumer.event_count(), sink->readouts);
-    return {consumer.message_count(), consumer.event_count(), elapsed.count()};
+    EXPECT_FALSE(consumer.failed()) << consumer.error().value_or("");
+    return {consumer.message_count(), readouts, elapsed.count()};
   }
 };
 
@@ -190,12 +192,11 @@ TEST_F(ConsumerMockClusterTest, MalformedMessagesCountedBad) {
   produce_stream(cluster.bootstraps(), topic, {{0, t, garbage}, {0, t, short_packet}});
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
 
-  const auto sink = std::make_shared<CountingSink>();
-  ESSConsumer<CountingSink> consumer{sink, config,
-                                     kafka::time::milliseconds{stream.t0_ms - 1'000},
-                                     kafka::time::milliseconds{stream.end_ms() + 1'000}};
-  consumer.setMaximumIdle(std::chrono::milliseconds{5'000});
-  consumer.run();
+  ESSConsumer consumer{config,
+                       kafka::time::milliseconds{stream.t0_ms - 1'000},
+                       kafka::time::milliseconds{stream.end_ms() + 1'000}};
+  consumer.setMaximumIdle(ms{5'000});
+  drain(consumer);
   EXPECT_FALSE(consumer.failed());
   EXPECT_EQ(consumer.message_count(), stream.n_messages + 1); // the garbage is not ar51
   EXPECT_EQ(consumer.bad_messages(), 2);
@@ -205,9 +206,7 @@ TEST_F(ConsumerMockClusterTest, MalformedMessagesCountedBad) {
 /// An unknown topic must fail at setup, not poll an empty assignment
 TEST_F(ConsumerMockClusterTest, UnknownTopicThrows) {
   config.Kafka.Topic = "no-such-topic";
-  const auto sink = std::make_shared<CountingSink>();
-  EXPECT_THROW((ESSConsumer<CountingSink>{sink, config, kafka::time::milliseconds{stream.t0_ms}}),
-               std::runtime_error);
+  EXPECT_THROW((ESSConsumer{config, kafka::time::milliseconds{stream.t0_ms}}), std::runtime_error);
 }
 
 /// A window end in the future keeps the consumer alive until wall-clock
@@ -242,17 +241,13 @@ TEST_F(ConsumerMockClusterTest, FutureWindowPicksUpLiveMessages) {
 
   const auto from = batch_a.t0_ms - 1'000;
   const auto to = batch_a.t0_ms + 8'000;
-  const auto sink = std::make_shared<CountingSink>();
   int64_t messages{-1}, readouts{-1};
   const auto start = std::chrono::steady_clock::now();
   std::thread consumer_thread([&] {
-    ESSConsumer<CountingSink> consumer{sink, config,
-                                       kafka::time::milliseconds{from},
-                                       kafka::time::milliseconds{to}};
-    consumer.setMaximumIdle(std::chrono::milliseconds{5'000});
-    consumer.run();
+    ESSConsumer consumer{config, kafka::time::milliseconds{from}, kafka::time::milliseconds{to}};
+    consumer.setMaximumIdle(ms{5'000});
+    readouts = drain(consumer);
     messages = consumer.message_count();
-    readouts = consumer.event_count();
   });
 
   // let the consumer catch up (EOF) before producing the second batch
@@ -270,106 +265,98 @@ TEST_F(ConsumerMockClusterTest, FutureWindowPicksUpLiveMessages) {
   EXPECT_LT(elapsed.count(), 25.0);
 }
 
-/// The progress callback fires while consuming, the line-break hook runs
-/// before run() prints its end-of-run summary, and the per-stage timers
-/// (consume vs. periodic-write) accumulate. The window closes in the future
-/// so run() is guaranteed multiple ~1 s poll iterations: with a historical
-/// window every prefetched message can be handled in well under the callback
-/// intervals and the callbacks would only fire by timing luck.
-TEST_F(ConsumerMockClusterTest, ProgressCallbackAndStageTimers) {
+/// A batch never splits a message, and holds every readout of it intact
+TEST_F(ConsumerMockClusterTest, BatchesHoldWholeMessages) {
+  ESSConsumer consumer{config,
+                       kafka::time::milliseconds{stream.t0_ms - 1'000},
+                       kafka::time::milliseconds{stream.end_ms() + 1'000}};
+  consumer.setMaximumIdle(ms{5'000});
+  int64_t received{0};
+  while (const auto batch = consumer.next_batch(1, ms{1'000})) {
+    if (batch->empty()) continue;
+    // max_events 1: each batch is exactly the readouts of one message
+    EXPECT_EQ(static_cast<int>(batch->size()), stream.readouts_per_message);
+    for (const auto & event: *batch) {
+      EXPECT_EQ(event.b - event.a, 100); // SyntheticData: A = 100 + i, B = 200 + i
+      EXPECT_GE(event.time, 0.0);        // placed just after the header pulse
+    }
+    received += static_cast<int64_t>(batch->size());
+  }
+  EXPECT_EQ(received, static_cast<int64_t>(stream.n_messages) * stream.readouts_per_message);
+  EXPECT_FALSE(consumer.next_batch(1, ms{0}).has_value()); // stays finished
+}
+
+/// Once caught up, next_batch returns an empty batch when its timeout passes
+/// (the caller's chance to write, report progress, or stop), not nullopt,
+/// while the window end lies in the future; then nullopt once it closes
+TEST_F(ConsumerMockClusterTest, TimeoutReturnsEmptyBatchUntilWindowCloses) {
   SyntheticStream live = stream;
   live.t0_ms = kafka::time::now_milliseconds().count();
   live.dt_ms = 100; // all messages well inside the window
-  const auto live_topic = "synthetic-ar51-progress";
+  const auto live_topic = "synthetic-ar51-timeout";
   cluster.create_topic(live_topic, live.n_partitions);
   produce_stream(cluster.bootstraps(), live_topic, live.messages());
   config.Kafka.Topic = live_topic;
 
-  const auto sink = std::make_shared<CountingSink>();
-  ESSConsumer<CountingSink> consumer{sink, config,
-                                     kafka::time::milliseconds{live.t0_ms - 1'000},
-                                     kafka::time::milliseconds{live.t0_ms + 4'000}};
-  consumer.setMaximumIdle(std::chrono::milliseconds{5'000});
-  int64_t writes{0};
-  consumer.setPeriodicCallback(std::chrono::milliseconds{1}, [&writes] {
-    ++writes;
-    std::this_thread::sleep_for(std::chrono::milliseconds{1}); // make write time measurable
-  });
-  int64_t progress_calls{0}, line_breaks{0};
-  consumer.setProgressCallback(std::chrono::milliseconds{1},
-                               [&progress_calls] { ++progress_calls; },
-                               [&line_breaks] { ++line_breaks; });
-  EXPECT_EQ(consumer.consume_duration().count(), 0);
-  EXPECT_FALSE(consumer.since_last_write().has_value());
-  consumer.run();
-  EXPECT_GE(progress_calls, 1);
-  EXPECT_GE(line_breaks, 1); // at least once, before the end-of-run summary print
+  ESSConsumer consumer{config,
+                       kafka::time::milliseconds{live.t0_ms - 1'000},
+                       kafka::time::milliseconds{live.t0_ms + 4'000}};
+  consumer.setMaximumIdle(ms{5'000});
+  int64_t received{0}, empty{0};
+  while (const auto batch = consumer.next_batch(1 << 16, ms{200})) {
+    if (batch->empty()) {
+      ++empty;
+      continue;
+    }
+    received += static_cast<int64_t>(batch->size());
+  }
+  EXPECT_FALSE(consumer.failed());
+  EXPECT_EQ(received, static_cast<int64_t>(live.n_messages) * live.readouts_per_message);
+  EXPECT_GE(empty, 5); // ~3 s of caught-up waiting, in 200 ms timeouts
   EXPECT_GT(consumer.consume_duration().count(), 0);
-  EXPECT_GT(consumer.write_duration().count(), 0);
-  EXPECT_GE(consumer.flushes(), 1);
-  EXPECT_EQ(consumer.flushes(), writes);
-  ASSERT_TRUE(consumer.since_last_write().has_value());
-  EXPECT_GE(consumer.since_last_write().value().count(), 0);
 }
 
-/// A periodic (write) callback slower than the max-idle timeout must not trip
-/// the idle safety net while messages are still buffered: the callback runs
-/// on the consuming thread and its duration is not broker idleness. This is
-/// the ISSUES.md data loss: an historical-window run with --write-every=60s
-/// halted via the idle net when a flush exceeded 30 s, dropping the unread
-/// tail of the stream.
-TEST_F(ConsumerMockClusterTest, SlowPeriodicWriteDoesNotTripIdleTimeout) {
-  // stalls on the very first readout so the 1 ms callback interval has
-  // certainly elapsed by the first flush check, whatever the poll timing:
-  // the flush then runs with the rest of the stream still buffered
-  struct SlowFirstSink {
-    int64_t readouts{0};
-    void add(int /*fiber*/, int /*group*/, int /*a*/, int /*b*/,
-             double /*time*/, uint32_t /*high*/, uint32_t /*low*/) {
-      if (readouts++ == 0) {
-        std::this_thread::sleep_for(std::chrono::milliseconds{5});
-      }
+/// A caller slower between batches than the max-idle timeout must not trip
+/// the idle safety net while messages are still unread: only polling counts
+/// as idle. (The ISSUES.md data loss: an historical-window run with
+/// --write-every=60s halted when a flush exceeded 30 s, dropping the unread
+/// tail of the stream.)
+TEST_F(ConsumerMockClusterTest, SlowCallerDoesNotTripIdleTimeout) {
+  ESSConsumer consumer{config,
+                       kafka::time::milliseconds{stream.t0_ms - 1'000},
+                       kafka::time::milliseconds{stream.end_ms() + 1'000}};
+  consumer.setMaximumIdle(ms{500});
+  int64_t received{0}, batches{0};
+  while (const auto batch = consumer.next_batch(1, ms{1'000})) {
+    if (batch->empty()) continue;
+    if (batches++ == 0) {
+      // one pause slower than the idle timeout, with the rest still unread
+      std::this_thread::sleep_for(ms{800});
     }
-  };
-  const auto sink = std::make_shared<SlowFirstSink>();
-  ESSConsumer<SlowFirstSink> consumer{sink, config,
-                                      kafka::time::milliseconds{stream.t0_ms - 1'000},
-                                      kafka::time::milliseconds{stream.end_ms() + 1'000}};
-  consumer.setMaximumIdle(std::chrono::milliseconds{500});
-  int64_t flushes{0};
-  consumer.setPeriodicCallback(std::chrono::milliseconds{1}, [&flushes] {
-    if (flushes++ == 0) {
-      // one flush slower than the idle timeout, while messages remain buffered
-      std::this_thread::sleep_for(std::chrono::milliseconds{800});
-    }
-  });
-  consumer.run();
-  EXPECT_GE(flushes, 1);
+    received += static_cast<int64_t>(batch->size());
+  }
+  EXPECT_FALSE(consumer.failed()) << consumer.error().value_or("");
   EXPECT_EQ(consumer.message_count(), stream.n_messages);
-  EXPECT_EQ(consumer.event_count(),
-            static_cast<int64_t>(stream.n_messages) * stream.readouts_per_message);
+  EXPECT_EQ(received, static_cast<int64_t>(stream.n_messages) * stream.readouts_per_message);
 }
 
-/// A live (no end time) consumer halts promptly when its stop flag is raised,
-/// as the CLI's SIGINT handler does, with everything consumed so far intact
-TEST_F(ConsumerMockClusterTest, StopFlagHaltsLiveConsumer) {
-  const auto sink = std::make_shared<CountingSink>();
-  std::atomic<bool> stop{false};
-  int64_t messages{-1};
+/// A live (no end time) consumer never finishes by itself: it keeps returning
+/// (eventually empty) batches until the caller stops asking, as the CLI does
+/// on SIGINT, with everything consumed so far delivered
+TEST_F(ConsumerMockClusterTest, LiveConsumerRunsUntilCallerStops) {
+  ESSConsumer consumer{config, kafka::time::milliseconds{stream.t0_ms - 1'000}};
+  int64_t received{0};
   const auto start = std::chrono::steady_clock::now();
-  std::thread consumer_thread([&] {
-    // live mode: from-only constructor, would otherwise run forever
-    ESSConsumer<CountingSink> consumer{sink, config, kafka::time::milliseconds{stream.t0_ms - 1'000}};
-    consumer.setStopFlag(&stop);
-    consumer.run();
-    messages = consumer.message_count();
-  });
-  std::this_thread::sleep_for(std::chrono::seconds(2));
-  stop.store(true);
-  consumer_thread.join();
+  while (std::chrono::steady_clock::now() - start < std::chrono::seconds{2}) {
+    const auto batch = consumer.next_batch(1 << 16, ms{200});
+    ASSERT_TRUE(batch.has_value());
+    received += static_cast<int64_t>(batch->size());
+  }
   const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
-  EXPECT_EQ(messages, stream.n_messages);
-  EXPECT_LT(elapsed.count(), 6.0); // ~2 s wait + <=1 s poll latency, with margin
+  EXPECT_FALSE(consumer.failed());
+  EXPECT_EQ(consumer.message_count(), stream.n_messages);
+  EXPECT_EQ(received, static_cast<int64_t>(stream.n_messages) * stream.readouts_per_message);
+  EXPECT_LT(elapsed.count(), 4.0); // 2 s + one ~200 ms timeout, with margin
 }
 
 }

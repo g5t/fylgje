@@ -24,6 +24,12 @@
 
 namespace {
   std::atomic<bool> cli_interrupted{false};
+  /// events asked of each next_batch: 2 MiB of message_t, so a batch is
+  /// handed on well before any sensible --write-buffer fills
+  constexpr std::size_t batch_events{1 << 16};
+  /// how long each next_batch may wait for events: the latency of Ctrl-C,
+  /// of the write triggers, and of the progress line
+  constexpr std::chrono::milliseconds batch_timeout{100};
 }
 
 /// \brief SIGINT/SIGTERM: request a graceful stop (save and close the file);
@@ -64,13 +70,10 @@ int fylgjeAppCli(
   data->storePixels(store_pixels);
   data->storeEvents(store_events);
 
-  std::unique_ptr<ESSConsumer<EventManager>> worker;
-  if (to.has_value()){
-    worker = std::make_unique<ESSConsumer<EventManager>>(data, configuration, from, to.value());
-  } else {
+  if (!to.has_value()){
     fmt::print("No end time provided; consuming until interrupted (Ctrl-C to stop and save)\n");
-    worker = std::make_unique<ESSConsumer<EventManager>>(data, configuration, from);
   }
+  ESSConsumer consumer(configuration, from, to);
 
   // open (and structure) the output file once Kafka is positioned, so a
   // failed connection leaves no half-made file behind, but before consuming:
@@ -94,26 +97,10 @@ int fylgjeAppCli(
       fmt::print("Histogram data is written once at exit\n");
     }
     // writes happen on the AsyncWriter's thread, overlapping consumption; the
-    // periodic callback only checks the triggers and hands batches over (its
-    // duration, including any backpressure wait, is excluded from the
-    // consumer's idle budget). Until finish(), the writer thread is the only
-    // one allowed to touch the open HDF5 file.
+    // loop below only checks the triggers and hands batches over. Until
+    // finish(), the writer thread is the only one allowed to touch the open
+    // HDF5 file. A failed write raises cli_interrupted, ending the loop.
     writer.emplace(*data, &cli_interrupted);
-    worker->setPeriodicCallback(
-        std::chrono::milliseconds{100},
-        [&data, &writer, write_buffer, write_every, store_pixels,
-         last_handoff = std::chrono::steady_clock::now()]() mutable {
-          const auto now = std::chrono::steady_clock::now();
-          const bool by_size = write_buffer > 0
-              && data->buffered_bytes() >= static_cast<size_t>(write_buffer);
-          const bool by_time = write_every.count() > 0 && now - last_handoff >= write_every;
-          if (!by_size && !by_time) {
-            return;
-          }
-          writer->enqueue({data->take_messages(),
-                           store_pixels ? data->pixel_snapshot() : bifrost::data::PixelManager::data_t{}});
-          last_handoff = std::chrono::steady_clock::now();
-        });
   } else {
     fmt::print("Periodic writing disabled; the file is written once at exit\n");
   }
@@ -128,65 +115,89 @@ int fylgjeAppCli(
     }
     return kafka::time::milliseconds_to_duration_string(ms);
   };
-  // declared at function scope, not inside if (verbose): the callbacks below
-  // capture it by reference and run() calls them after that block has closed
+  const bool tty = isatty(fileno(stderr)) != 0;
+  const auto progress_interval = tty ? std::chrono::seconds{1} : std::chrono::seconds{10};
   bool progress_line_open{false};
-  if (verbose) {
-    const bool tty = isatty(fileno(stderr)) != 0;
-    auto progress = [&worker, &writer, &progress_line_open, duration_string, tty,
-                     run_start = std::chrono::steady_clock::now(),
-                     last_length = std::size_t{0}]() mutable {
-      auto line = fmt::format("consuming...  elapsed {} | {} messages | {} readouts",
-                              duration_string(std::chrono::steady_clock::now() - run_start),
-                              worker->message_count(), worker->event_count());
-      if (writer.has_value()) {
-        if (const auto since = writer->since_last_write(); since.has_value()) {
-          line += fmt::format(" | last write {} ago", duration_string(since.value()));
-        }
+  std::size_t progress_length{0};
+  const auto run_start = std::chrono::steady_clock::now();
+  const auto progress = [&] {
+    auto line = fmt::format("consuming...  elapsed {} | {} messages | {} readouts",
+                            duration_string(std::chrono::steady_clock::now() - run_start),
+                            consumer.message_count(), consumer.event_count());
+    if (writer.has_value()) {
+      if (const auto since = writer->since_last_write(); since.has_value()) {
+        line += fmt::format(" | last write {} ago", duration_string(since.value()));
       }
-      if (tty) {
-        // pad over any leftover tail of a previously longer line
-        const auto pad = line.size() < last_length ? std::string(last_length - line.size(), ' ') : std::string{};
-        fmt::print(stderr, "\r{}{}", line, pad);
-        std::fflush(stderr);
-        last_length = line.size();
-        progress_line_open = true;
-      } else {
-        fmt::print(stderr, "{}\n", line);
-      }
-    };
-    auto line_break = [&progress_line_open] {
-      if (progress_line_open) {
-        std::fputc('\n', stderr);
-        progress_line_open = false;
-      }
-    };
-    worker->setProgressCallback(tty ? std::chrono::seconds{1} : std::chrono::seconds{10},
-                                std::move(progress), std::move(line_break));
-  }
+    }
+    if (tty) {
+      // pad over any leftover tail of a previously longer line
+      const auto pad = line.size() < progress_length ? std::string(progress_length - line.size(), ' ') : std::string{};
+      fmt::print(stderr, "\r{}{}", line, pad);
+      std::fflush(stderr);
+      progress_length = line.size();
+      progress_line_open = true;
+    } else {
+      fmt::print(stderr, "{}\n", line);
+    }
+  };
+  // terminate the progress line before printing anything else
+  const auto break_progress_line = [&progress_line_open] {
+    if (progress_line_open) {
+      std::fputc('\n', stderr);
+      progress_line_open = false;
+    }
+  };
 
   cli_interrupted.store(false);
-  worker->setStopFlag(&cli_interrupted);
   // SIGTERM too: timeout, kill and systemd would otherwise skip the save and
   // leave an SWMR file unclosed
   const auto previous_int = std::signal(SIGINT, fylgje_cli_on_signal);
   const auto previous_term = std::signal(SIGTERM, fylgje_cli_on_signal);
-  worker->run();
+  auto last_handoff = std::chrono::steady_clock::now();
+  auto last_progress = last_handoff;
+  while (!cli_interrupted.load()) {
+    auto batch = consumer.next_batch(batch_events, batch_timeout);
+    if (!batch.has_value()) {
+      break; // the window is done, or Kafka failed
+    }
+    data->add(std::move(batch.value()));
+    const auto now = std::chrono::steady_clock::now();
+    if (writer.has_value()) {
+      const bool by_size = write_buffer > 0
+          && data->buffered_bytes() >= static_cast<size_t>(write_buffer);
+      const bool by_time = write_every.count() > 0 && now - last_handoff >= write_every;
+      if (by_size || by_time) {
+        writer->enqueue({data->take_messages(),
+                         store_pixels ? data->pixel_snapshot() : bifrost::data::PixelManager::data_t{}});
+        last_handoff = std::chrono::steady_clock::now();
+      }
+    }
+    if (verbose && now - last_progress >= progress_interval) {
+      progress();
+      last_progress = now;
+    }
+  }
   std::signal(SIGINT, previous_int == SIG_ERR ? SIG_DFL : previous_int);
   std::signal(SIGTERM, previous_term == SIG_ERR ? SIG_DFL : previous_term);
+  break_progress_line();
   // a failed write also raises the flag, to stop consumption promptly
   if (writer.has_value() && writer->failed()) {
     fmt::print("Writing failed; stopped consuming\n");
   } else if (cli_interrupted.load()) {
     fmt::print("Interrupted; saving collected data\n");
   }
+  if (consumer.error().has_value()) {
+    fmt::print("{}; stopped consuming\n", consumer.error().value());
+  }
+  fmt::print("Processed {} AR51 messages ({} bad) and {} CAEN readouts ({} bad)\n",
+             consumer.message_count(), consumer.bad_messages(), consumer.event_count(), consumer.bad_readouts());
 
   // machine-readable summary, relied upon by the integration test harness;
   // printed before the writer drains so the counts appear promptly
-  fmt::print("messages_consumed={}\n", worker->message_count());
-  fmt::print("readouts_processed={}\n", worker->event_count());
+  fmt::print("messages_consumed={}\n", consumer.message_count());
+  fmt::print("readouts_processed={}\n", consumer.event_count());
 
-  int exit_code{worker->failed() ? 1 : 0};
+  int exit_code{consumer.failed() ? 1 : 0};
   if (writer.has_value()) {
     // say how much output work remains when it will take noticeable time:
     // with large --write-buffer values the drain plus the final tail write
@@ -218,7 +229,7 @@ int fylgjeAppCli(
                                                 : std::chrono::steady_clock::duration{0}) + close_time;
     const auto flushes = (writer.has_value() ? writer->flushes() : 0) + 1; // + the final write during close
     auto line = fmt::format("timing: consuming {}, writing {} ({} flushes)",
-                            duration_string(worker->consume_duration()),
+                            duration_string(consumer.consume_duration()),
                             duration_string(write_time), flushes);
     if (writer.has_value() && writer->stall_duration() >= std::chrono::milliseconds{1}) {
       line += fmt::format(", consumer stalled {}", duration_string(writer->stall_duration()));

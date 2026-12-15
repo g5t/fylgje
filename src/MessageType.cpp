@@ -5,7 +5,7 @@
 ///
 /// \brief details needed for fylgje BIFROST to write-out AR51 message events to HDF5
 //===----------------------------------------------------------------------===//
-#include "Message.h"
+#include "MessageType.h"
 
 HighFive::CompoundType bifrost::message_type() {
   using HighFive::create_datatype;

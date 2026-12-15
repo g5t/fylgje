@@ -3,26 +3,24 @@
 ///
 /// \file ESSConsumer.h
 ///
-/// \brief Wrapper class for librdkafka
+/// \brief Pull decoded ar51 events from Kafka in batches
 ///
-/// Sets up the kafka consumer and handles binning of event pixel ids
+/// Capture-side: Kafka and decoding only. Where the events go (a file,
+/// histograms, Python) is the caller's business.
 //===----------------------------------------------------------------------===//
 
 #pragma once
 
-#include <atomic>
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <optional>
-#include "Configuration.h"
-#include "ar51_readout_data_generated.h"
+#include <string>
+#include <vector>
 #include <librdkafka/rdkafkacpp.h>
-#include "EventManager.h"
-#include "KafkaConfig.h"
+#include "Configuration.h"
 #include "KafkaTime.h"
+#include "Message.h"
 #include "Network.h"
-#include "Verbosity.h"
 
 /// An event's time since the latest pulse at or before it, and that pulse
 struct FrameTime {
@@ -34,16 +32,59 @@ struct FrameTime {
 FrameTime frame_time(const ess::network::PulseTimes * header, uint32_t high, uint32_t low);
 
 
-template<class T>
 class ESSConsumer {
 public:
-  using kafka_config_t = std::vector<std::pair<std::string, std::string>>;
-  using kafka_time_t = kafka::time::milliseconds;
-  using data_t = T;
-  using ptr_t = std::shared_ptr<T>;
-  using Status = ess::network::Status;
-  using Start = ess::network::Start;
+  using clock_t = std::chrono::steady_clock;
+
+  /// \brief Subscribe and position at the first message at or after from
+  ///
+  /// \param config Kafka and instrument configuration; must outlive the consumer
+  /// \param from earliest message timestamp to consume
+  /// \param to end of the window (exclusive); without it, consumption only
+  ///        ends when the caller stops asking for batches
+  /// \throws std::runtime_error on any Kafka setup or positioning failure
+  ESSConsumer(Configuration & config, kafka::time::milliseconds from,
+              std::optional<kafka::time::milliseconds> to = std::nullopt);
+
+  // the decoding callbacks are bound to this: neither copyable nor movable
+  ESSConsumer(const ESSConsumer &) = delete;
+  ESSConsumer & operator=(const ESSConsumer &) = delete;
+
+  /// \brief The next events, polling Kafka until there are at least
+  ///        max_events of them, timeout has passed, or consumption has finished
+  ///
+  /// A message's events are never split across batches, so a batch can hold
+  /// more than max_events. Kafka is polled at least once per call, in polls of
+  /// at most a second, so timeout is a target rather than a hard limit.
+  /// \return the events, none if timeout passed first; std::nullopt once
+  ///         consumption has finished and every event has been returned.
+  ///         Check failed() then: a Kafka error also finishes consumption.
+  std::optional<std::vector<bifrost::message_t>> next_batch(std::size_t max_events, std::chrono::milliseconds timeout);
+
+  /// \brief bound on how long next_batch may poll without any message or EOF
+  ///        once the window has closed, before giving up (safety net;
+  ///        all-partitions-done is the normal end). Only time spent polling
+  ///        counts, so a caller that is slow between batches cannot trip it.
+  ///        While the window end lies in the future the consumer waits
+  ///        indefinitely for new data.
+  void setMaximumIdle(std::chrono::milliseconds ms) { maximum_idle = ms; }
+
+  /// \brief consumption stopped on a Kafka error or the idle safety net
+  [[nodiscard]] bool failed() const { return error_.has_value(); }
+  /// \brief why consumption failed, if it did
+  [[nodiscard]] const std::optional<std::string> & error() const { return error_; }
+  [[nodiscard]] int64_t message_count() const { return total_ar51; }
+  [[nodiscard]] int64_t bad_messages() const { return bad_message_count; }
+  [[nodiscard]] int64_t event_count() const { return good_readout_count; }
+  [[nodiscard]] int64_t bad_readouts() const { return bad_readout_count; }
+  /// \brief time next_batch has spent polling Kafka and decoding
+  [[nodiscard]] clock_t::duration consume_duration() const { return consume_time; }
+
 private:
+  uint32_t parseCAENData(const uint8_t * Readout, int Size, const ess::network::PulseTimes * header);
+  uint32_t parseVMM3aData(const uint8_t * Readout, int Size, const ess::network::PulseTimes * header);
+  uint32_t parseCDTData(const uint8_t * Readout, int Size, const ess::network::PulseTimes * header);
+
   Configuration & configuration;
   /// \brief closes, then deletes, the librdkafka consumer
   struct ConsumerCloser {
@@ -52,325 +93,27 @@ private:
       delete consumer;
     }
   };
-  // a unique_ptr, not a destructor, so the consumer is also released when a
-  // constructor throws after setup() (e.g. an unknown topic)
+  // a unique_ptr, not a destructor, so the consumer is also released when the
+  // constructor throws after subscribing (e.g. an unknown topic)
   std::unique_ptr<RdKafka::KafkaConsumer, ConsumerCloser> mConsumer;
   int64_t earliest_timestamp{-1}, latest_timestamp{-1};
-  ptr_t histograms;
-  /// \brief loadable Kafka-specific configuration
-  kafka_config_t kafkaConfig;
+  ess::network::PartitionWindow window;
+  std::chrono::milliseconds maximum_idle{30'000};
+  /// polling time without a message or EOF since the last one
+  clock_t::duration idle{0};
+  /// events decoded during the current next_batch call
+  std::vector<bifrost::message_t> batch;
+  bool finished{false};
+  std::optional<std::string> error_;
   int64_t total_ar51{0};
   int64_t good_readout_count{0};
   int64_t bad_message_count{0};
   int64_t bad_readout_count{0};
-  ess::network::PartitionWindow window;
-  std::chrono::milliseconds maximum_idle{30'000};
-  const std::atomic<bool> * stop_flag{nullptr};
-  std::chrono::milliseconds callback_interval{0};
-  std::function<void()> periodic_callback;
-  std::chrono::milliseconds progress_interval{0};
-  std::function<void()> progress_callback;
-  std::function<void()> progress_line_break;
-  std::chrono::steady_clock::duration consume_time{0};
-  std::chrono::steady_clock::duration write_time{0};
-  int64_t flush_count{0};
-  bool failed_{false};
-  std::optional<std::chrono::steady_clock::time_point> last_write_at;
+  clock_t::duration consume_time{0};
 
   ess::network::CallbacksType callbacks{
-    {3, std::bind(&ESSConsumer::parseCAENData, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3)},
-    {4, std::bind(&ESSConsumer::parseVMM3aData, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3)},
-    {6, std::bind(&ESSConsumer::parseCDTData, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3)}
+    {3, [this](const uint8_t * r, int s, const ess::network::PulseTimes * h) { return parseCAENData(r, s, h); }},
+    {4, [this](const uint8_t * r, int s, const ess::network::PulseTimes * h) { return parseVMM3aData(r, s, h); }},
+    {6, [this](const uint8_t * r, int s, const ess::network::PulseTimes * h) { return parseCDTData(r, s, h); }}
   };
-
-public:
-  /// \brief Construct a consumer of AR51 messages which seeks out a finite time window
-  ///
-  /// \param data The structure into which any found readout packets are inserted
-  /// \param Config A combined Kafka and ESS configuration structure
-  /// \param from The earliest time to look for messages in the Kafka topic stream
-  /// \param to The latest time to look for messages in the Kafka topic stream
-  ESSConsumer(ptr_t data, Configuration & Config, kafka::time::milliseconds from, kafka::time::milliseconds to):
-  configuration{Config}, histograms{data} {
-    setup();
-    consumeFrom(from);
-    consumeUntil(to);
-  }
-
-  /// \brief Construct a consumer of AR51 messages which collects messages from a specified time without end
-  ///
-  /// \param data The structure into which any found readout packets are inserted
-  /// \param Config A combined Kafka and ESS configuration structure
-  /// \param from The earliest time to look for messages in the Kafka topic stream
-  ESSConsumer(ptr_t data, Configuration & Config, kafka::time::milliseconds from):
-      configuration{Config}, histograms{data} {
-    setup();
-    consumeFrom(from);
-  }
-
-  /// \brief Construct a consumer of AR51 messages which collects messages from the current time without end
-  ///
-  /// \param data The structure into which any found readout packets are inserted
-  /// \param Config A combined Kafka and ESS configuration structure
-  ESSConsumer(ptr_t data, Configuration & Config):
-      configuration{Config}, histograms{data} {
-    using namespace kafka::time;
-    setup();
-    consumeFrom(time_t_to_milliseconds(now_to_time_t()));
-  };
-
-
-  // callbacks are bound to this: neither copyable nor movable
-  ESSConsumer(const ESSConsumer &) = delete;
-  ESSConsumer & operator=(const ESSConsumer &) = delete;
-
-  /// \brief wrapper function for librdkafka consumer
-  RdKafka::Message *consume() const { return mConsumer->consume(1000); }
-
-
-  void consumeFrom(const std::optional<kafka_time_t> ms_since_utc_epoch){
-    earliest_timestamp = ess::network::consume_from(configuration, mConsumer.get(), ms_since_utc_epoch);
-    window.reset(mConsumer.get());
-  }
-  void consumeUntil(const std::optional<kafka_time_t> ms_since_utc_epoch){
-    latest_timestamp = ms_since_utc_epoch.has_value() ? ms_since_utc_epoch->count() : -1;
-    window.reset(mConsumer.get());
-  }
-
-  /// \brief bound on how long run() may go without any message or EOF once
-  ///        the requested window has closed, before giving up (safety net;
-  ///        all-partitions-done is the normal exit). While the window end
-  ///        lies in the future the consumer waits indefinitely for new data.
-  void setMaximumIdle(std::chrono::milliseconds ms) { maximum_idle = ms; }
-
-  /// \brief run() halts (at ~1 s poll granularity) once the pointed-to flag
-  ///        becomes true; intended to be set from a signal handler
-  void setStopFlag(const std::atomic<bool> * flag) { stop_flag = flag; }
-
-  /// \brief run() invokes the callback whenever the interval has elapsed
-  ///        (checked once per ~1 s poll). The callback runs on run()'s thread,
-  ///        the same thread that fills the data sink in CLI use; any other
-  ///        arrangement needs its own synchronisation.
-  void setPeriodicCallback(std::chrono::milliseconds interval, std::function<void()> callback) {
-    callback_interval = interval;
-    periodic_callback = std::move(callback);
-  }
-
-  /// \brief run() invokes the callback whenever the interval has elapsed
-  ///        (checked once per ~1 s poll, which is the effective floor), on
-  ///        run()'s thread; intended for progress reporting. If the callback
-  ///        maintains an unterminated display line (e.g. a '\r'-rewritten
-  ///        progress line), pass a line_break that terminates it: run() calls
-  ///        it before printing any of its own messages.
-  void setProgressCallback(std::chrono::milliseconds interval, std::function<void()> callback,
-                           std::function<void()> line_break = {}) {
-    progress_interval = interval;
-    progress_callback = std::move(callback);
-    progress_line_break = std::move(line_break);
-  }
-
-  void run(){
-    using the_clock_t = std::chrono::steady_clock;
-    Status intent{Status::Continue};
-    auto last_activity = the_clock_t::now();
-    auto last_callback = the_clock_t::now();
-    auto last_progress = the_clock_t::now();
-    while (intent != Status::Halt) {
-      const auto consume_start = the_clock_t::now();
-      const auto Msg = consume();
-      const auto handled = ess::network::handle_message(mConsumer.get(), earliest_timestamp, latest_timestamp, Msg, callbacks, window);
-      consume_time += the_clock_t::now() - consume_start;
-      total_ar51 += handled.ar51;
-      bad_message_count += handled.bad;
-      if (Msg->err() != RdKafka::ERR__TIMED_OUT) {
-        last_activity = the_clock_t::now();
-      }
-      delete Msg;
-      intent = handled.status;
-      if (intent == Status::Failed) {
-        failed_ = true;
-        intent = Status::Halt;
-      }
-      if (intent != Status::Halt && stop_flag != nullptr && stop_flag->load()) {
-        break_progress_line();
-        fmt::print("Stop requested; halting consumption\n");
-        intent = Status::Halt;
-      }
-      if (intent != Status::Halt && periodic_callback && callback_interval.count() > 0
-          && the_clock_t::now() - last_callback >= callback_interval) {
-        const auto write_start = the_clock_t::now();
-        periodic_callback();
-        const auto write_end = the_clock_t::now();
-        write_time += write_end - write_start;
-        ++flush_count;
-        last_write_at = write_end;
-        last_callback = write_end;
-        // the callback runs on this thread, so its duration must not count
-        // toward the max-idle safety net: a flush slower than maximum_idle
-        // would otherwise halt consumption with messages still buffered.
-        // Advance (rather than reset) the marker so genuine broker silence
-        // still accumulates across flushes.
-        last_activity += write_end - write_start;
-      }
-      if (intent != Status::Halt && progress_callback && progress_interval.count() > 0
-          && the_clock_t::now() - last_progress >= progress_interval) {
-        progress_callback();
-        last_progress = the_clock_t::now();
-      }
-      if (intent != Status::Halt && latest_timestamp >= 0
-          && kafka::time::now_milliseconds().count() >= latest_timestamp) {
-        // the window has closed: partitions that are caught up cannot receive
-        // in-window data any more, and EOF is not re-emitted while idle
-        window.finish_eof_partitions();
-        if (window.all_done()) {
-          intent = Status::Halt;
-        } else if (the_clock_t::now() - last_activity > maximum_idle) {
-          break_progress_line();
-          fmt::print("No messages or partition EOFs for {} ms after the window closed; stopping\n", maximum_idle.count());
-          failed_ = true;
-          intent = Status::Halt;
-        }
-      }
-    }
-    break_progress_line();
-    fmt::print("Processed {} AR51 messages ({} bad) and {} CAEN readouts ({} bad)\n", total_ar51, bad_message_count, good_readout_count, bad_readout_count);
-  }
-
-  /// \brief Parser for CAEN Data from BIFROST
-  uint32_t parseCAENData(const uint8_t * Readout, const int Size, const ess::network::PulseTimes * header) {
-    uint32_t processed{0};
-    int BytesLeft = Size;
-    constexpr auto bytes = sizeof(ess::network::CAENReadout);
-    while (BytesLeft >= static_cast<int>(bytes)) {
-      if (auto * crd = reinterpret_cast<const ess::network::CAENReadout *>(Readout); crd->FEN != 0){
-        // FIXME: this is BIFROST specific; other instruments actually use their FEN counter -- remove or make flexible
-        if (fylgje::log::debug()) {
-          printf("FEN %u, Length %u, HighTime %u, LowTime %u, Flags %u, Group %u\n",
-                 crd->FEN, crd->Length, crd->HighTime, crd->LowTime, crd->Flags_OM, crd->Group);
-        }
-        ++bad_readout_count;
-      } else {
-        const auto ft = frame_time(header, crd->HighTime, crd->LowTime);
-        histograms->add(crd->Fiber, crd->Group, crd->A, crd->B, ft.time, ft.pulse_high, ft.pulse_low);
-        ++processed;
-      }
-      BytesLeft -= bytes;
-      Readout += bytes;
-    }
-    if (BytesLeft) {
-      ++bad_message_count;
-    }
-
-    good_readout_count += processed;
-    return processed;
-  }
-
-  uint32_t parseVMM3aData(const uint8_t * Readout, const int Size, const ess::network::PulseTimes * header) {
-    uint32_t processed{0};
-    int BytesLeft = Size;
-    constexpr auto bytes = sizeof(ess::network::VMM3aReadout);
-    while (BytesLeft >= static_cast<int>(bytes)) {
-      auto * vmm = reinterpret_cast<const ess::network::VMM3aReadout *>(Readout);
-      const auto ft = frame_time(header, vmm->TimeHi, vmm->TimeLo);
-
-      const auto ring = vmm->Fiber/2;
-      const auto fen = vmm->FEN;
-      const auto hybrid = vmm->VMM >> 1;
-      const auto asic = vmm->VMM & 1;
-      const auto channel = vmm->Channel;
-      // not stored: printed for inspection with -vv only
-      if (fylgje::log::debug()) {
-        fmt::print("Ring {}, FEN {}, Hybrid {}, ASIC {}, Channel {}, Time {:.6f}, High {}, Low {}\n",
-                   ring, fen, hybrid, asic, channel, ft.time, ft.pulse_high, ft.pulse_low);
-      }
-
-      BytesLeft -= bytes;
-      Readout += bytes;
-      ++processed;
-    }
-    if (BytesLeft) {
-      ++bad_message_count;
-    }
-
-    good_readout_count += processed;
-    return processed;
-  }
-  uint32_t parseCDTData(const uint8_t * Readout, const int Size, const ess::network::PulseTimes * header) {
-    uint32_t processed{0};
-    int BytesLeft = Size;
-    constexpr auto bytes = sizeof(ess::network::CDTReadout);
-    while (BytesLeft >= static_cast<int>(bytes)) {
-      auto * cdt = reinterpret_cast<const ess::network::CDTReadout *>(Readout);
-      const auto ft = frame_time(header, cdt->TimeHi, cdt->TimeLo);
-
-      const auto ring = cdt->Fiber/2;
-      const auto fen = cdt->FEN;
-      const auto cathode = cdt->Cathode;
-      const auto anode = cdt->Anode;
-      // not stored: printed for inspection with -vv only
-      if (fylgje::log::debug()) {
-        fmt::print("Ring {}, FEN {}, Cathode {}, Anode {}, Time {:.6f}, High {}, Low {}\n",
-                   ring, fen, cathode, anode, ft.time, ft.pulse_high, ft.pulse_low);
-      }
-
-      BytesLeft -= bytes;
-      Readout += bytes;
-      ++processed;
-    }
-    if (BytesLeft) {
-      ++bad_message_count;
-    }
-
-    good_readout_count += processed;
-    return processed;
-  }
-
-
-  /// \brief run() stopped on a Kafka error, or on the idle safety net
-  [[nodiscard]] bool failed() const {
-    return failed_;
-  }
-  [[nodiscard]] int64_t message_count() const {
-    return total_ar51;
-  }
-  [[nodiscard]] int64_t bad_messages() const {
-    return bad_message_count;
-  }
-  [[nodiscard]] int64_t event_count() const {
-    return good_readout_count;
-  }
-
-  /// \brief time run() has spent polling Kafka and handling messages
-  [[nodiscard]] std::chrono::steady_clock::duration consume_duration() const {
-    return consume_time;
-  }
-  /// \brief time run() has spent inside the periodic (write) callback
-  [[nodiscard]] std::chrono::steady_clock::duration write_duration() const {
-    return write_time;
-  }
-  /// \brief number of periodic-callback invocations so far
-  [[nodiscard]] int64_t flushes() const {
-    return flush_count;
-  }
-  /// \brief time since the periodic callback last completed; nullopt before the first
-  [[nodiscard]] std::optional<std::chrono::steady_clock::duration> since_last_write() const {
-    if (!last_write_at.has_value()) {
-      return std::nullopt;
-    }
-    return std::chrono::steady_clock::now() - last_write_at.value();
-  }
-
-private:
-  void break_progress_line() const {
-    if (progress_line_break) {
-      progress_line_break();
-    }
-  }
-
-  void setup() {
-    kafkaConfig = KafkaConfig(configuration.KafkaConfigFile).CfgParms;
-    mConsumer.reset(ess::network::subscribe_topic(configuration, kafkaConfig)); // throws on failure
-    // positioning (offset lookup + assign) happens in consumeFrom
-  }
-
 };

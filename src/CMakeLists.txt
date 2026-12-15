@@ -27,34 +27,47 @@ add_custom_command(
 )
 
 #=============================================================================
-# fylgje_core: consumer/data handling, shared by the CLI and the tests
+# fylgje_capture: Kafka consumption and ar51 decoding into events. No HDF5:
+# anything else that takes events (e.g. Python bindings) links only this.
 #=============================================================================
 
-add_library(fylgje_core STATIC
-  AsyncWriter.cpp
+add_library(fylgje_capture STATIC
   Bytes.cpp
-  Calibration.cpp
   Configuration.cpp
   ESSConsumer.cpp
-  EventManager.cpp
-  HistogramManager.cpp
   KafkaConfig.cpp
-  Message.cpp
-  Network.cpp
-  PixelManager.cpp
   KafkaTime.cpp
+  Network.cpp
   Verbosity.cpp
   ${generated_dir}/ar51_readout_data_generated.h
 )
 
-target_include_directories(fylgje_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${generated_dir})
+target_include_directories(fylgje_capture PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${generated_dir})
 
-target_link_libraries(fylgje_core
+target_link_libraries(fylgje_capture
   PUBLIC fmt::fmt
   PUBLIC ${rdkafka_targets}
-  PUBLIC HighFive::HighFive
   PUBLIC nlohmann_json::nlohmann_json
   PUBLIC flatbuffers::flatbuffers
+)
+
+#=============================================================================
+# fylgje_writer: events into HDF5, with the calibration-dependent pixel and
+# histogram accumulators
+#=============================================================================
+
+add_library(fylgje_writer STATIC
+  AsyncWriter.cpp
+  Calibration.cpp
+  EventManager.cpp
+  HistogramManager.cpp
+  MessageType.cpp
+  PixelManager.cpp
+)
+
+target_link_libraries(fylgje_writer
+  PUBLIC fylgje_capture
+  PUBLIC HighFive::HighFive
   PUBLIC Threads::Threads
 )
 
@@ -63,7 +76,7 @@ target_link_libraries(fylgje_core
 #=============================================================================
 
 add_executable(fylgje-cli CLI.cpp CLI.h Main.cpp)
-target_link_libraries(fylgje-cli PRIVATE fylgje_core)
+target_link_libraries(fylgje-cli PRIVATE fylgje_writer)
 
 if(SKBUILD)
   install(TARGETS fylgje-cli DESTINATION ${SKBUILD_SCRIPTS_DIR})

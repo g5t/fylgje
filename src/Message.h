@@ -4,13 +4,11 @@
 /// \file
 ///
 /// \brief details needed for fylgje BIFROST to understand AR51 messages
+///
+/// Capture-side: no HDF5 here. The file layout of message_t is in MessageType.h.
 //===----------------------------------------------------------------------===//
 #pragma once
-#include <fmt/format.h>
-#include <highfive/highfive.hpp>
-
-#include <map>
-#include <vector>
+#include <cstdint>
 
 namespace bifrost {
   struct message {
@@ -23,8 +21,6 @@ namespace bifrost {
     uint32_t low;
   };
   typedef struct message message_t;
-
-  HighFive::CompoundType message_type();
 
   /// \brief BIFROST has five analyser arcs (energies), each with nine triplets,
   ///        as encoded by arc() and triplet() below
@@ -56,5 +52,3 @@ namespace bifrost {
   }
 
 }
-
-HIGHFIVE_REGISTER_TYPE(bifrost::message_t, bifrost::message_type)

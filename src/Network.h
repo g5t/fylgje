@@ -6,11 +6,13 @@
 /// \brief Network data structures for the ESS readout system and interface details for Kafka service
 //===----------------------------------------------------------------------===//
 #pragma once
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
 #include "Configuration.h"
 #include "ar51_readout_data_generated.h"
 #include <librdkafka/rdkafkacpp.h>
-#include "EventManager.h"
-#include "KafkaConfig.h"
 #include "KafkaTime.h"
 
 namespace ess::network {
@@ -177,7 +179,8 @@ namespace ess::network {
 /// \param window per-partition done-state; Halt is returned only when all
 ///        assigned partitions are done (or on a hard error)
 /// \return Update if data is processed, Continue if no data, Halt if finished,
-///         or Failed on a Kafka error; with the AR51 and bad message counts
+///         or Failed on a Kafka error (message->errstr() says which); with the
+///         AR51 and bad message counts
   Handled handle_message(RdKafka::KafkaConsumer * consumer, int64_t early, int64_t late, const RdKafka::Message * message, CallbacksType & callbacks, PartitionWindow & window);
 
 /// \brief Main processing function for AR51 data

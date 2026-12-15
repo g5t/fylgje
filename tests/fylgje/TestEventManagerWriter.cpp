@@ -83,7 +83,7 @@ TEST_F(EventManagerWriterTest, AppendsAcrossFlushes) {
     EXPECT_DOUBLE_EQ(readback[n].time, 0.1 * n) << "message " << n;
   }
 
-  // the version attribute comes from the shared fylgje_core definition
+  // the version attribute comes from the shared Version.h definition
   for (const auto & group_name: {"events", "histograms", "pixels"}) {
     const auto version = file.getGroup("fylgje").getGroup(group_name).getAttribute("version").read<std::string>();
     EXPECT_EQ(version, fylgje::version) << group_name;

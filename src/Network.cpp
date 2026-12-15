@@ -289,7 +289,7 @@ ess::network::Handled ess::network::handle_message(
       return {window.all_done() ? Halt : Continue};
     }
     default:
-      fmt::print("Consume failed: {}\n", message->errstr());
+      // the caller reports it, with message->errstr()
       return {Failed};
   }
 }

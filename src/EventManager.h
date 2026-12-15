@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 #include "HistogramManager.h"
-#include "Message.h"
+#include "MessageType.h"
 #include "PixelManager.h"
 
 #include <fmt/format.h>
@@ -46,6 +46,9 @@ namespace bifrost::data {
 
     /// \brief Add a message to the event manager from a message_t
     bool add(const message_t & message);
+    /// \brief Add a batch of messages, e.g. from ESSConsumer::next_batch
+    /// \return false if any message fell outside the histograms
+    bool add(std::vector<message_t> && batch);
     /// \brief Add a message to the event manager from its components
     bool add(int fiber, int group, int a, int b, double time, uint32_t high, uint32_t low);
 
@@ -104,5 +107,9 @@ namespace bifrost::data {
     void write_events(const std::vector<message_t> & batch);
     void write_pixels(const PixelManager::data_t & snapshot) const;
     void file_flush();
+
+  private:
+    /// \brief count a message into the pixels and any histograms
+    bool tally(const message_t & message);
   };
 }

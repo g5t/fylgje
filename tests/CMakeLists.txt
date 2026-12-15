@@ -21,7 +21,7 @@ add_executable(fylgje_mock_tests
         fylgje/TestTime.cpp
 )
 target_link_libraries(fylgje_mock_tests
-        PRIVATE fylgje_core
+        PRIVATE fylgje_writer
         PRIVATE GTest::GTest
 )
 

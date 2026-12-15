@@ -118,8 +118,7 @@ int fylgjeAppCli(
 
   // live progress feedback on stderr (stdout stays machine-readable): a
   // single '\r'-rewritten line on a terminal, an occasional plain line when
-  // redirected. progress_line_open outlives run(): the consumer holds
-  // references to it through the registered callbacks.
+  // redirected.
   const auto duration_string = [](const std::chrono::steady_clock::duration d) -> std::string {
     const auto ms = std::chrono::duration_cast<kafka::time::milliseconds>(d);
     if (ms.count() == 0 && d > std::chrono::steady_clock::duration::zero()) {
@@ -127,8 +126,10 @@ int fylgjeAppCli(
     }
     return kafka::time::milliseconds_to_duration_string(ms);
   };
+  // declared at function scope, not inside if (verbose): the callbacks below
+  // capture it by reference and run() calls them after that block has closed
+  bool progress_line_open{false};
   if (verbose) {
-    bool progress_line_open{false};
     const bool tty = isatty(fileno(stderr)) != 0;
     auto progress = [&worker, &writer, &progress_line_open, duration_string, tty,
                      run_start = std::chrono::steady_clock::now(),

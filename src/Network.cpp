@@ -159,7 +159,7 @@ static void set_topic_partition_offset(
     }
     if (!tps.empty()) ss.seekp(-2, ss.cur);
     ss << "\n]\n";
-    fmt::print(ss.str());
+    fmt::print("{}", ss.str()); // a runtime format string would throw on braces
   }
 }
 

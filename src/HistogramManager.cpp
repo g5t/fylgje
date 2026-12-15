@@ -135,8 +135,8 @@ bool bifrost::data::HistogramManager::add_2D(int arc, int triplet, int full_a, i
           std::stringstream ss;
 	  ss << "arc=" << arc << ", triplet=" << triplet << ", type=" << y;
 	  ss << " at a=" << full_a << ", b=" << full_b << ", time=" << t;
-	  ss << " given out of bounds index (" << i << ", " << j << ")\n)";
-	  fmt::print(ss.str());
+	  ss << " given out of bounds index (" << i << ", " << j << ")\n";
+	  fmt::print("{}", ss.str()); // a runtime format string would throw on braces
         }
       }
     }

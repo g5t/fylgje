@@ -13,8 +13,6 @@
 namespace kafka::time {
   std::time_t now_to_time_t();
 
-  // std::string time_t_to_string(std::time_t time);
-
   using milliseconds = std::chrono::duration<int64_t, std::milli>;
 
   /// \brief current wall-clock time, same clock domain as Kafka message timestamps

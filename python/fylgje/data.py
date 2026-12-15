@@ -11,6 +11,7 @@ Files written in SWMR mode are opened with ``swmr=True``, so they can be read wh
 import h5py
 import numpy as np
 
+# as bifrost::arcs and bifrost::triplets in Message.h, whose arc() and triplet() these mirror
 ARCS = 5
 TRIPLETS = 9
 TUBES = 3

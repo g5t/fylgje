@@ -23,21 +23,6 @@ namespace {
   // broker round trips during positioning; generous for remote brokers
   constexpr int kafka_timeout_ms{5'000};
 }
-//
-// // Copied from daqlite - modified to not reinstantiate charset 'length' times
-// static std::string randomGroupString(const size_t length) {
-//   srand(getpid());
-//   constexpr char charset[] = "0123456789"
-//                          "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-//                          "abcdefghijklmnopqrstuvwxyz";
-//   constexpr size_t max_index = (sizeof(charset) - 1);
-//   auto a_random_character = []() -> char {
-//     return charset[rand() % max_index];
-//   };
-//   std::string str(length, 0);
-//   std::generate_n(str.begin(), length, a_random_character);
-//   return str;
-// }
 
 
 RdKafka::KafkaConsumer * ess::network::subscribe_topic(
@@ -115,7 +100,7 @@ static void set_topic_partition_offset(
     return std::make_pair(low, high);
   };
 
-  // purely ascetic sorting
+  // purely aesthetic sorting
   std::sort(tps.begin(), tps.end(), [](const RdKafka::TopicPartition* a, const RdKafka::TopicPartition* b) {
     return a->partition() < b->partition();
   });
@@ -226,62 +211,15 @@ void ess::network::set_consumer_offset(
 }
 
 
-int64_t ess::network::consume_all(
-    Configuration & configuration,
-    RdKafka::KafkaConsumer * consumer
-){
-  std::vector<RdKafka::TopicPartition*> tps;
-  consumer->assignment(tps);
-  if (tps.empty()) {
-    set_consumer_offset(configuration, consumer, Beginning, 0);
-  } else {
-    consumer->resume(tps);
-    set_topic_partition_offset(configuration, consumer, tps, Beginning, 0);
-    for (const auto & tp: tps){
-      if (const auto resp = consumer->seek(*tp, 5000); resp != RdKafka::ERR_NO_ERROR) {
-        fmt::print("Failed seeking {} partition {} to offset {}: {}\n",
-                   configuration.Kafka.Topic, tp->partition(), tp->offset(), err2str(resp));
-      }
-    }
-  }
-  RdKafka::TopicPartition::destroy(tps);
-  return 0;
-}
-
 int64_t ess::network::consume_from(
     Configuration & configuration,
     RdKafka::KafkaConsumer * consumer,
     const std::optional<kafka::time::milliseconds> since_epoch
 ){
+  // discover partitions, set offsets, and assign in one go
   const auto earliest_timestamp = since_epoch.has_value() ? since_epoch.value().count() : 0;
-  std::vector<RdKafka::TopicPartition*> tps;
-  consumer->assignment(tps);
-  if (tps.empty()) {
-    // first positioning: discover partitions, set offsets, and assign in one go
-    set_consumer_offset(configuration, consumer, Time, earliest_timestamp);
-  } else {
-    // re-windowing an active consumer (GUI): resume anything paused and seek
-    consumer->resume(tps);
-    set_topic_partition_offset(configuration, consumer, tps, Time, earliest_timestamp);
-    for (const auto & tp: tps){
-      if (const auto resp = consumer->seek(*tp, 5000); resp != RdKafka::ERR_NO_ERROR) {
-        fmt::print("Failed seeking {} partition {} to offset {}: {}\n",
-                   configuration.Kafka.Topic, tp->partition(), tp->offset(), err2str(resp));
-      }
-    }
-  }
-  RdKafka::TopicPartition::destroy(tps);
+  set_consumer_offset(configuration, consumer, Time, earliest_timestamp);
   return earliest_timestamp;
-}
-
-int64_t ess::network::consume_until(
-    Configuration & /*configuration*/,
-    RdKafka::KafkaConsumer * /*consumer*/,
-    int64_t /*early*/,
-    std::optional<kafka::time::milliseconds> since_epoch
-){
-  // positioning is consume_from's job; this only records the window end
-  return since_epoch.has_value() ? since_epoch.value().count() : -1;
 }
 
 std::tuple<Status, uint32_t, uint32_t> ess::network::handle_message(

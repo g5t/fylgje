@@ -49,8 +49,8 @@ int fylgjeAppCli(
   using namespace bifrost::data;
   const auto tubes = configuration.Instrument.units_per_group;
   const auto pixelation = configuration.Instrument.pixels_per_unit;
-  constexpr int arcs{5};
-  constexpr int triplets{9};
+  using bifrost::arcs;
+  using bifrost::triplets;
 
   std::shared_ptr<EventManager> data;
   if (store_histograms) {
@@ -72,8 +72,9 @@ int fylgjeAppCli(
     worker = std::make_unique<ESSConsumer<EventManager>>(data, configuration, from);
   }
 
-  // open (and structure) the output file up front: any path problem surfaces
-  // now instead of after the consumption has finished
+  // open (and structure) the output file once Kafka is positioned, so a
+  // failed connection leaves no half-made file behind, but before consuming:
+  // a path problem surfaces now instead of after the consumption has finished
   const bool periodic = write_every.count() > 0 || write_buffer > 0;
   data->open_file(output_file.value_or("fylgje.h5"), std::nullopt, periodic);
   std::optional<bifrost::data::AsyncWriter> writer;

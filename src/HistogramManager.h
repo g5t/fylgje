@@ -211,14 +211,6 @@ namespace bifrost::data {
     [[nodiscard]] Type key_type(const key_t k) const {
       return static_cast<Type>(k / (arcs * triplets));
     }
-    // ///\brief Identify the triplet number that a data key corresponds to
-    // [[nodiscard]] int key_triplet(const key_t k) const {
-    //   return static_cast<int>((k % (arcs * triplets)) / arcs);
-    // }
-    // ///\brief Identify the arc number that a data key corresponds to
-    // [[nodiscard]] int key_arc(const key_t k) const {
-    //   return static_cast<int>(k % arcs);
-    // }
     ///\brief Identify the number of data keys held by the DataManager
     [[nodiscard]] key_t key_count() const {
       return static_cast<key_t>(TYPECOUNT) * arcs * triplets;

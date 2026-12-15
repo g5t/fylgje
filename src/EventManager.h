@@ -13,7 +13,10 @@
 #include <fmt/format.h>
 #include <highfive/highfive.hpp>
 
+#include <filesystem>
+#include <iostream>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace bifrost::data {
@@ -41,9 +44,9 @@ namespace bifrost::data {
     explicit EventManager(PixelManager && pixelManager) : pixel_manager{std::move(pixelManager)} {}
     explicit EventManager(const PixelManager & pixelManager) : pixel_manager{pixelManager} {}
 
-    // / \brief Add a message to the event manager from a message_t
+    /// \brief Add a message to the event manager from a message_t
     bool add(const message_t & message);
-    // / \brief Add a message to the event manager from its components
+    /// \brief Add a message to the event manager from its components
     bool add(int fiber, int group, int a, int b, double time, uint32_t high, uint32_t low);
 
     EventManager & storePixels(const bool store=true) {
@@ -89,7 +92,6 @@ namespace bifrost::data {
     void open_file(const std::filesystem::path & file, const std::optional<std::string> & group = std::nullopt, bool swmr = false);
     void flush();
     void close_file();
-    // [[nodiscard]] bool file_is_open() const { return out_file.has_value(); }
 
     // Async-writing support (see AsyncWriter). take_messages, buffered_bytes,
     // and pixel_snapshot belong to the thread that calls add(); write_events,

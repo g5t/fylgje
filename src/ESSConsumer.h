@@ -121,18 +121,12 @@ public:
   RdKafka::Message *consume() const { return mConsumer->consume(1000); }
 
 
-  [[maybe_unused]] void consumeAll() const {
-    ess::network::consume_all(configuration, mConsumer.get());
-  }
-  void consumeForever() {
-    latest_timestamp = -1;
-  }
   void consumeFrom(const std::optional<kafka_time_t> ms_since_utc_epoch){
     earliest_timestamp = ess::network::consume_from(configuration, mConsumer.get(), ms_since_utc_epoch);
     window.reset(mConsumer.get());
   }
   void consumeUntil(const std::optional<kafka_time_t> ms_since_utc_epoch){
-    latest_timestamp = ess::network::consume_until(configuration, mConsumer.get(), earliest_timestamp, ms_since_utc_epoch);
+    latest_timestamp = ms_since_utc_epoch.has_value() ? ms_since_utc_epoch->count() : -1;
     window.reset(mConsumer.get());
   }
 
@@ -257,7 +251,6 @@ public:
       Readout += bytes;
     }
     if (BytesLeft) {
-      // printf("CAEN readout message has %d extra bytes at the end\n", BytesLeft);
       ++bad_message_count;
     }
 
@@ -289,7 +282,6 @@ public:
       ++processed;
     }
     if (BytesLeft) {
-      // printf("VMM3a readout message has %d extra bytes at the end\n", BytesLeft);
       ++bad_message_count;
     }
 
@@ -319,7 +311,6 @@ public:
       ++processed;
     }
     if (BytesLeft) {
-      // printf("CDT readout message has %d extra bytes at the end\n", BytesLeft);
       ++bad_message_count;
     }
 

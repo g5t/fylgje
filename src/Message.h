@@ -26,6 +26,11 @@ namespace bifrost {
 
   HighFive::CompoundType message_type();
 
+  /// \brief BIFROST has five analyser arcs (energies), each with nine triplets,
+  ///        as encoded by arc() and triplet() below
+  inline constexpr int arcs{5};
+  inline constexpr int triplets{9};
+
   /// \brief Convert from group number to arc number
   /// The group number is the index of a triplet within a fiber-ring which is in the range (0, 15]
   /// The arc number corresponds to the triplet energy, which has five discrete values

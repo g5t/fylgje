@@ -146,9 +146,9 @@ namespace ess::network {
 /// \throws std::runtime_error if librdkafka rejects any setting or the consumer
   RdKafka::KafkaConsumer * subscribe_topic(const Configuration & Config, const std::vector<std::pair<std::string, std::string>> & kafkaConfig);
 
-  int64_t consume_all(Configuration & configuration, RdKafka::KafkaConsumer * consumer);
+  /// \brief position a not-yet-assigned consumer at the first message at or after since_epoch
+  /// \return since_epoch in milliseconds, 0 when not given
   int64_t consume_from(Configuration & configuration, RdKafka::KafkaConsumer * consumer, std::optional<kafka::time::milliseconds> since_epoch);
-  int64_t consume_until(Configuration & configuration, RdKafka::KafkaConsumer * consumer, int64_t early, std::optional<kafka::time::milliseconds> since_epoch);
 
   void set_consumer_offset(Configuration & configuration, RdKafka::KafkaConsumer * consumer, Start start, int64_t ms_since_utc_epoch);
 

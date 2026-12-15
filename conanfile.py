@@ -21,7 +21,8 @@ class FylgjeRecipe(ConanFile):
         "librdkafka/*:zstd": True,
         "hdf5/*:shared": False,
         "hdf5/*:hl": False,
-        "hdf5/*:with_zlib": False,
+        # histograms are written deflate-compressed (HistogramManager::create_in)
+        "hdf5/*:with_zlib": True,
         "highfive/*:with_boost": False,
         "highfive/*:with_eigen": False,
         "highfive/*:with_xtensor": False,

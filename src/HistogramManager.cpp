@@ -240,8 +240,9 @@ void bifrost::data::HistogramManager::create_in(HighFive::Group & group) const {
   std::vector<std::string> data_order{{"arc"}, {"triplets"}, {"type"}};
   histograms_group.createAttribute("data_order", data_order);
 
-  // all datasets are integer valued, and their sizes never change: HDF5's
-  // default contiguous layout lets them be rewritten in place
+  // all datasets are integer valued and mostly zero: one chunk per histogram
+  // with shuffle + deflate turns ~570 MB of contiguous ints into a few MB,
+  // while still letting each histogram be rewritten whole
 
   // bin center values for 1-D and 2-D axes:
   // TODO add units for each axis
@@ -271,7 +272,11 @@ void bifrost::data::HistogramManager::create_in(HighFive::Group & group) const {
           auto dataset_name = type_dataset_name(k);
           auto dsg = dt.createGroup(dataset_name);
           const auto dims = type_dimensions(k); // uint64_t is not size_t everywhere
-          auto ds = dsg.createDataSet<int>("signal", HighFive::DataSpace(dims.begin(), dims.end()));
+          HighFive::DataSetCreateProps dcpl;
+          dcpl.add(HighFive::Chunking(std::vector<hsize_t>(dims.begin(), dims.end())));
+          dcpl.add(HighFive::Shuffle());
+          dcpl.add(HighFive::Deflate(1));
+          auto ds = dsg.createDataSet<int>("signal", HighFive::DataSpace(dims.begin(), dims.end()), dcpl);
           auto the_axes = axes_names(k);
           auto nax = the_axes.size();
           for (auto & ax: the_axes){

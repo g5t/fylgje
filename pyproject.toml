@@ -35,7 +35,7 @@ archs = ["auto64"]
 build = ["cp312-*"]
 skip = ["*-musllinux*"]
 build-verbosity = 1
-test-command = "fylgje-cli --version && fylgje-cli --help && python -c \"import fylgje.plot\""
+test-command = "fylgje-cli --version && fylgje-cli --help && python -c \"import fylgje.plot\" && python {project}/tests/python/test_fylgje.py"
 
 [tool.cibuildwheel.linux]
 # Conan builds OpenSSL from source; its Configure needs core Perl modules (IPC::Cmd, ...) absent from manylinux_2_28

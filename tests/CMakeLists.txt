@@ -1,5 +1,3 @@
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
-
 include(CTest)  # Enable testing
 
 #=============================================================================
@@ -32,6 +30,13 @@ set_tests_properties(fylgje_consumer_mock PROPERTIES
         LABELS "mock"
         TIMEOUT 300
 )
+
+# the integration tests are driven from Python; without it, only the mock suite
+find_package(Python3 COMPONENTS Interpreter)
+if(NOT Python3_FOUND)
+  message(STATUS "fylgje: no Python 3 interpreter, integration tests skipped")
+  return()
+endif()
 
 #=============================================================================
 # Ephemeral-broker integration test: podman Kafka + synthetic stream replay,

@@ -11,11 +11,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(-Wall -Wextra -pedantic)
 endif()
 
-# wheels only need the executable
+# wheels only need the executable; elsewhere build the tests when GTest is
+# available, so a plain build without it still configures
 if(SKBUILD)
   set(fylgje_tests_default OFF)
 else()
-  set(fylgje_tests_default ON)
+  find_package(GTest QUIET)
+  set(fylgje_tests_default ${GTest_FOUND})
 endif()
 option(FYLGJE_BUILD_TESTS "Build the test suite" ${fylgje_tests_default})
 

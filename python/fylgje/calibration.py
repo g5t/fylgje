@@ -12,6 +12,9 @@ import numpy as np
 
 from .data import ARCS, TRIPLETS, TUBES, calibration_group, position_histogram
 
+# pixels along each tube, as the EFU's BIFROST geometry
+PIXELS_PER_TUBE = 100
+
 
 @dataclass
 class Unit:
@@ -89,6 +92,48 @@ def _parse_date(text):
     except (AttributeError, ValueError):
         # older files use other formats, e.g. '2023 06 07 13:22'; the date is informational only
         return datetime.now(timezone.utc)
+
+
+def pixels(ev, calibration, pixels_per_tube=PIXELS_PER_TUBE):
+    """EFU pixel number of each event, 0 for events the calibration excludes
+
+    As the EFU (and fylgje-cli -p before v0.2.0): the charge-division position a/(a+b) picks
+    the first tube of the triplet's group whose interval holds it; the position within that
+    tube, clamped to [0, 1] and corrected by its polynomial, then picks one of
+    ``pixels_per_tube`` pixels, numbered from 1 across arcs, tubes and triplets. An event in no
+    interval, with a+b above ``calibration.pulse_height_upper``, or from a fiber or group
+    outside BIFROST's 5 arcs x 9 triplets, is excluded.
+
+    :param ev: events with ``a``, ``b``, ``arc`` and ``triplet`` fields, as ``fylgje.events``
+    :returns: integer array; ``np.bincount(p, minlength=N + 1)[1:]`` gives per-pixel counts
+    """
+    a, b = ev['a'].astype('f8'), ev['b'].astype('f8')
+    with np.errstate(divide='ignore', invalid='ignore'):
+        position = a / (a + b)  # NaN for a + b == 0: in no interval
+    # out-of-range arcs or triplets (fibers past 5, groups past 14) must not alias another
+    # triplet's group: fylgje-cli -p before v0.2.0 counted them into its pixels
+    valid = (ev['arc'] < ARCS) & (ev['triplet'] < TRIPLETS)
+    group = np.where(valid, calibration_group(ev['arc'], ev['triplet']), -1)
+    tube = np.full(len(ev), -1)
+    corrected = np.zeros(len(ev))
+    for index, units in enumerate(calibration.groups):
+        unassigned = group == index
+        for number, unit in enumerate(units):
+            # the first unit in index order holding the position wins, as CDCalibration
+            hit = unassigned & (min(unit.left, unit.right) <= position) & (position <= max(unit.left, unit.right))
+            x = np.clip((position[hit] - unit.left) / (unit.right - unit.left), 0, 1)
+            c0, c1, c2, c3 = unit.polynomial
+            corrected[hit] = np.clip(x - (c0 + x * (c1 + x * (c2 + x * c3))), 0, 1)
+            tube[hit] = number
+            unassigned &= ~hit
+    keep = tube >= 0
+    if calibration.pulse_height_upper is not None:
+        keep &= a + b <= calibration.pulse_height_upper
+    tubes = len(calibration.groups[0]) if calibration.groups else TUBES
+    per_tube_arc = TRIPLETS * pixels_per_tube
+    pixel = (1 + tubes * per_tube_arc * ev['arc'].astype('i8') + per_tube_arc * tube
+             + pixels_per_tube * ev['triplet'].astype('i8') + ((pixels_per_tube - 1) * corrected).astype('i8'))
+    return np.where(keep, pixel, 0)
 
 
 def tube_endpoints(counts, edges, tubes=TUBES):

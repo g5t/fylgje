@@ -3,9 +3,11 @@
 Headless capture of ESS raw detector readout (`ar51` flatbuffers on Kafka) — the data
 *before* the Event Formation Unit — for 3He position-sensitive-detector instruments such as
 BIFROST. `fylgje-cli` consumes a time window (or runs until Ctrl-C), decodes CAEN readouts,
-applies a calibration, and writes events, pixels and/or histograms to an HDF5 file. With
-incremental writing enabled the file is written in SWMR mode, so it can be inspected while
-capture continues.
+and writes every one to an HDF5 file with its times exactly as the packet gave them, in a
+compressed dataset of about 5-7 bytes per readout. With incremental writing enabled the file is
+written in SWMR mode, so it can be inspected while capture continues. Pixels, histograms and
+calibration are left to the `fylgje` Python package, so a capture can be re-analysed with any
+calibration.
 
 Extracted, with history, from ECDC's
 [daqlite](https://gitlab.esss.lu.se/ecdc/ess-dmsc/daqlite) `src/fylgje`; the Qt GUI was
@@ -32,7 +34,7 @@ cibuildwheel in `.github/workflows/wheels.yml`.
 ## Use
 
 ```sh
-fylgje-cli -b HOST:PORT -t bifrost_detector_samples -c calibration.json --duration 90m -e -o run.h5
+fylgje-cli -b HOST:PORT -t bifrost_detector_samples --duration 90m -o run.h5
 fylgje-cli -h   # every option, time and duration formats
 ```
 
@@ -40,23 +42,28 @@ fylgje-cli -h   # every option, time and duration formats
 
 ## Python
 
-The wheel also installs a `fylgje` package for reading captures, plotting them, and making an
-EFU calibration from a flat illumination:
+The wheel also installs a `fylgje` package for reading captures, computing pixels and
+histograms, plotting them, and making an EFU calibration from a flat illumination:
 
 ```python
+import numpy as np
 import fylgje
 from fylgje.plot import plot_histogram, plot_positions
 
-ev = fylgje.events('run.h5')                   # needs -e; adds arc and triplet fields
-signal, axes = fylgje.histogram('run.h5', 'x_p', arc=0, triplet=4)   # needs -d
+ev = fylgje.events('run.h5')                   # adds time since the pulse, arc and triplet
+cal = fylgje.Calibration.load('bifrost-calibration.json')
+pixel = fylgje.pixels(ev, cal)                 # EFU pixel numbers, 0 where excluded
+counts = np.bincount(pixel, minlength=13501)[1:]
+signal, axes = fylgje.histogram('run.h5', 'x_p', arc=0, triplet=4)   # binned from the events
 plot_histogram('run.h5', 'x_p', arc=0, triplet=4)
 
 cal = fylgje.from_flat_illumination('flat.h5')
 plot_positions('flat.h5', cal)                 # every triplet, with tube intervals shaded
-cal.save('bifrost-calibration.json')           # for fylgje-cli -c and the EFU
+cal.save('bifrost-calibration.json')           # for fylgje.pixels and the EFU
 ```
 
-`python tests/python/test_fylgje.py` (or pytest) checks it against synthetic files.
+Files from fylgje-cli v0.1, with their stored histograms, still read. `python
+tests/python/test_fylgje.py` (or pytest) checks the package against synthetic files.
 
 ## Test
 

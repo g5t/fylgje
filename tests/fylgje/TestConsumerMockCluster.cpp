@@ -278,7 +278,12 @@ TEST_F(ConsumerMockClusterTest, BatchesHoldWholeMessages) {
     EXPECT_EQ(static_cast<int>(batch->size()), stream.readouts_per_message);
     for (const auto & event: *batch) {
       EXPECT_EQ(event.b - event.a, 100); // SyntheticData: A = 100 + i, B = 200 + i
-      EXPECT_GE(event.time, 0.0);        // placed just after the header pulse
+      // raw times as the packet gave them: readouts just after the header
+      // pulse, whose previous pulse is one second earlier
+      EXPECT_EQ(event.event_high, event.pulse_high);
+      EXPECT_GT(event.event_low, event.pulse_low);
+      EXPECT_EQ(event.prev_pulse_high + 1, event.pulse_high);
+      EXPECT_EQ(event.prev_pulse_low, event.pulse_low);
     }
     received += static_cast<int64_t>(batch->size());
   }

@@ -14,7 +14,6 @@
 #include "Bytes.h"
 #include "CLI.h"
 #include "Configuration.h"
-#include "Calibration.h"
 #include "KafkaTime.h"
 #include "Verbosity.h"
 #include "Version.h"
@@ -84,9 +83,11 @@ int main(int argc, const char *argv[]){
         "Durations are an integer with a unit: d, h, m, s, ms, us, ns;\n"
         "a bare number means seconds, e.g. 90m, 30s, 5400.\n"
         "Examples (TIME as above; add -b HOST:PORT or -f config.json):\n"
-        "fixed window: fylgje-cli -t TOPIC --from TIME --to TIME -e\n"
-        "by duration: fylgje-cli -t TOPIC --from TIME --duration 90m -d\n"
-        "until Ctrl-C: fylgje-cli -t TOPIC --write-every 30s -e -o run42.h5\n"
+        "fixed window: fylgje-cli -t TOPIC --from TIME --to TIME\n"
+        "by duration: fylgje-cli -t TOPIC --from TIME --duration 90m\n"
+        "until Ctrl-C: fylgje-cli -t TOPIC --write-every 30s -o run42.h5\n"
+        "Every readout is stored, with its times as the packet gave them; pixels,\n"
+        "histograms and calibration are in the fylgje Python package.\n"
         "Background from Wikipedia on fylgje: https://en.wikipedia.org/wiki/Fylgja");
 
     args::HelpFlag help(parser, "help", "Display this help menu", {'h', "help"});
@@ -98,13 +99,12 @@ int main(int argc, const char *argv[]){
 
     const auto now = kafka::time::now_milliseconds();
     Configuration Config;
-    Calibration calibration;
 
     args::ValueFlag<std::string> file_flag(parser, "file", "JSON configuration <file> with instrument/Kafka/plot settings.", {'f', "file"});
     args::ValueFlag<std::string> broker_flag(parser, "broker", "Kafka <broker> as host:port, e.g. localhost:9092.", {'b', "broker"});
     args::ValueFlag<std::string> topic_flag(parser, "topic", "Kafka <topic> holding ar51 raw readout messages, e.g. bifrost_detector_samples.", {'t', "topic"});
     args::ValueFlag<std::string> config_flag(parser, "config", "Kafka <configuration> JSON file: {\"KafkaParms\": [{\"<option>\": \"<value>\"}, ...]} entries passed to librdkafka.", {'k', "config"});
-    args::ValueFlag<std::string> calibration_flag(parser, "calibration", "Detector calibration JSON file.", {'c', "calibration"});
+    args::ValueFlag<std::string> calibration_flag(parser, "calibration", "Removed in v0.2.0: apply a calibration in Python (fylgje.pixels).", {'c', "calibration"});
     args::ValueFlag<std::string> output_flag(parser, "output", "Output HDF5 file path; must not already contain a /fylgje group (default: fylgje.h5).", {'o', "output"});
     args::ValueFlag<std::string> from_flag(parser, "from", "Start time for accumulation, UTC as YYYY-MM-DDThh:mm:ssZ (default: now).", {"from"});
     args::ValueFlag<std::string> to_flag(parser, "to", "End time for accumulation, same format as --from; may lie in the future. CLI mode consumes until interrupted (Ctrl-C stops and saves) when omitted.", {"to"});
@@ -120,9 +120,9 @@ int main(int argc, const char *argv[]){
         " bounded by a few times this size. If both --write-buffer and --write-every are 0 the file is written"
         " once at exit.", {"write-buffer"}, "2G");
     args::ValueFlag<std::string> license_flag(parser, "license", "Print license information for <license>: fylgje or args.", {'l', "license"});
-    args::Flag events_flag(parser, "events", "Store events in HDF5 file", {'e', "events"});
-    args::Flag pixels_flag(parser, "pixels", "Store pixel data in HDF5 file", {'p', "pixels"});
-    args::Flag histograms_flag(parser, "histograms", "Store histogram data in HDF5 file", {'d', "histograms"});
+    args::Flag events_flag(parser, "events", "Events are always stored; accepted for older scripts", {'e', "events"});
+    args::Flag pixels_flag(parser, "pixels", "Removed in v0.2.0: fylgje.pixels in Python", {'p', "pixels"});
+    args::Flag histograms_flag(parser, "histograms", "Removed in v0.2.0: fylgje.histogram in Python", {'d', "histograms"});
 
     try {
       parser.ParseCLI(argc, argv);
@@ -151,6 +151,13 @@ int main(int argc, const char *argv[]){
       return 0;
     }
 
+    if (pixels_flag || histograms_flag || calibration_flag) {
+      std::cerr << "fylgje: -p, -d and -c were removed in v0.2.0: every readout is stored, and pixels,\n"
+                   "histograms and calibration come from the fylgje Python package\n"
+                   "(fylgje.events, fylgje.pixels, fylgje.histogram)\n";
+      return 1;
+    }
+
     // configuration, argument and setup failures report and exit cleanly
     try {
       if (file_flag) {
@@ -177,11 +184,6 @@ int main(int argc, const char *argv[]){
       if (config_flag){
         if (auto config = args::get(config_flag); !config.empty()) {
           Config.KafkaConfigFile = config;
-        }
-      }
-      if (calibration_flag){
-        if (auto calib = args::get(calibration_flag); !calib.empty()) {
-          calibration = from_json_file(calib);
         }
       }
 
@@ -218,8 +220,7 @@ int main(int argc, const char *argv[]){
       const auto write_every = kafka::time::duration_string_to_milliseconds(args::get(write_flag));
       const auto write_buffer = fylgje::size_string_to_bytes(args::get(buffer_flag));
 
-      return fylgjeAppCli(Config, calibration, from_time, to_time, output_file,
-                          events_flag, pixels_flag, histograms_flag, write_every,
+      return fylgjeAppCli(Config, from_time, to_time, output_file, write_every,
                           args::get(verbose) >= 1, write_buffer);
     } catch (const std::exception & e) {
       std::cerr << "fylgje: " << e.what() << std::endl;

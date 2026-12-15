@@ -7,7 +7,7 @@
 ///
 /// The consuming thread hands over event batches with enqueue(); a single
 /// internal thread performs every HDF5 write through the EventManager's
-/// write_events/write_pixels/file_flush. The linked HDF5 build is not
+/// write_events/file_flush. The linked HDF5 build is not
 /// thread-safe, so between construction and finish() nothing else may touch
 /// the EventManager's open file (flush/close_file included).
 //===----------------------------------------------------------------------===//
@@ -28,11 +28,7 @@ namespace bifrost::data {
   public:
     using message_t = EventManager::message_t;
     using clock_t = std::chrono::steady_clock;
-    struct Batch {
-      std::vector<message_t> events;
-      /// pixel counts snapshot (taken on the consuming thread; empty = skip)
-      PixelManager::data_t pixels;
-    };
+    using Batch = std::vector<message_t>;
 
     /// \param data manager whose incremental file is already open (open_file)
     /// \param stop optional flag raised when a write fails, so a consumer

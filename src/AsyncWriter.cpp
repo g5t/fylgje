@@ -69,8 +69,7 @@ void AsyncWriter::loop(){
     space_cv.notify_one();
     const auto write_start = clock_t::now();
     try {
-      data.write_events(batch.events);
-      data.write_pixels(batch.pixels);
+      data.write_events(batch);
       data.file_flush();
     } catch (...) {
       std::lock_guard lock(mutex);

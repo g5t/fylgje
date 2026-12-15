@@ -52,17 +52,13 @@ target_link_libraries(fylgje_capture
 )
 
 #=============================================================================
-# fylgje_writer: events into HDF5, with the calibration-dependent pixel and
-# histogram accumulators
+# fylgje_writer: events into a compressed HDF5 dataset
 #=============================================================================
 
 add_library(fylgje_writer STATIC
   AsyncWriter.cpp
-  Calibration.cpp
   EventManager.cpp
-  HistogramManager.cpp
   MessageType.cpp
-  PixelManager.cpp
 )
 
 target_link_libraries(fylgje_writer

@@ -15,27 +15,20 @@
 #include <highfive/highfive.hpp>
 
 #include "AsyncWriter.h"
-#include "Calibration.h"
 #include "EventManager.h"
-#include "PixelManager.h"
 
 namespace {
 
 using bifrost::data::AsyncWriter;
 using bifrost::data::EventManager;
-using bifrost::data::PixelManager;
-
-constexpr int arcs{5}, triplets{9}, tubes{3}, pixelation{100};
 
 class AsyncWriterTest : public ::testing::Test {
 protected:
-  Calibration calibration; // referenced by the managers: must outlive them
   std::unique_ptr<EventManager> data;
   std::filesystem::path path;
 
   void SetUp() override {
-    data = std::make_unique<EventManager>(PixelManager(arcs, triplets, tubes, pixelation, calibration));
-    data->storeEvents(true);
+    data = std::make_unique<EventManager>();
     const auto * info = ::testing::UnitTest::GetInstance()->current_test_info();
     path = std::filesystem::path(::testing::TempDir()) /
            (std::string{"fylgje-async-"} + info->name() + ".h5");
@@ -44,13 +37,19 @@ protected:
 
   void TearDown() override { std::filesystem::remove(path); }
 
-  /// messages with recognizable per-index fields; fiber in [0,6), group in [0,15)
-  void add_messages(const int count, const int first_index) const {
+  /// messages with recognizable per-index fields
+  static std::vector<bifrost::message_t> make_messages(const int count, const int first_index) {
+    std::vector<bifrost::message_t> batch;
     for (int i = 0; i < count; ++i) {
-      const auto n = first_index + i;
-      data->add(n % 6, n % 15, 100 + n, 200 + n, 0.1 * n,
-                static_cast<uint32_t>(n), static_cast<uint32_t>(n + 1));
+      const auto n = static_cast<uint32_t>(first_index + i);
+      batch.push_back({n, n + 1, n + 2, n + 3, n + 4, n + 5, static_cast<int16_t>(100 + n),
+                       static_cast<int16_t>(200 + n), static_cast<uint8_t>(n % 6), static_cast<uint8_t>(n % 15)});
     }
+    return batch;
+  }
+
+  void add_messages(const int count, const int first_index) const {
+    data->add(make_messages(count, first_index));
   }
 
   [[nodiscard]] static HighFive::DataSet messages_dataset(const HighFive::File & file) {
@@ -81,7 +80,7 @@ TEST_F(AsyncWriterTest, BatchesLandCompleteAndInOrder) {
     AsyncWriter writer{*data, nullptr, 2};
     for (int b = 0; b < batches; ++b) {
       add_messages(per_batch, b * per_batch);
-      writer.enqueue({data->take_messages(), {}});
+      writer.enqueue(data->take_messages());
     }
     writer.finish();
     EXPECT_EQ(writer.flushes(), batches);
@@ -108,7 +107,7 @@ TEST_F(AsyncWriterTest, SwmrReaderFollowsAsyncGrowth) {
   AsyncWriter writer{*data, nullptr, 2};
 
   add_messages(10, 0);
-  writer.enqueue({data->take_messages(), {}});
+  writer.enqueue(data->take_messages());
   wait_for_flushes(writer, 1);
 
   {
@@ -118,7 +117,7 @@ TEST_F(AsyncWriterTest, SwmrReaderFollowsAsyncGrowth) {
     EXPECT_EQ(extent(dataset), 10u);
 
     add_messages(10, 10);
-    writer.enqueue({data->take_messages(), {}});
+    writer.enqueue(data->take_messages());
     wait_for_flushes(writer, 2);
     dataset.refresh();
     EXPECT_EQ(extent(dataset), 20u);
@@ -137,7 +136,7 @@ TEST_F(AsyncWriterTest, WriteFailureSurfaces) {
 
   std::atomic<bool> stop{false};
   AsyncWriter writer{*data, &stop, 2};
-  writer.enqueue({std::move(batch), {}});
+  writer.enqueue(std::move(batch));
   // the write fails on the writer thread, which records the error, then raises the flag
   for (int i = 0; i < 500 && !stop.load(); ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds{10});

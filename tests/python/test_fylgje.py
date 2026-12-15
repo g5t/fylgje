@@ -11,13 +11,23 @@ sys.path.insert(0, str(Path(__file__).parents[2] / 'python'))
 import fylgje  # noqa: E402
 from fylgje import calibration, data  # noqa: E402
 
+# fylgje-cli v0.1 rows; the tests using it check old files still read
 MESSAGE = np.dtype([('fiber', 'i4'), ('group', 'i4'), ('a', 'i4'), ('b', 'i4'),
                     ('time', 'f8'), ('high', 'u4'), ('low', 'u4')])
+# from v0.2: raw times, as bifrost::message_file_type
+RAW = np.dtype([('event_high', 'u4'), ('event_low', 'u4'), ('pulse_high', 'u4'), ('pulse_low', 'u4'),
+                ('prev_pulse_high', 'u4'), ('prev_pulse_low', 'u4'), ('a', 'i2'), ('b', 'i2'),
+                ('fiber', 'u1'), ('group', 'u1')])
 
 
-def write_capture(path, rows):
+def write_capture(path, rows, dtype=MESSAGE):
     with h5py.File(path, 'w') as f:
-        f.create_group('fylgje/events').create_dataset('messages', data=np.array(rows, dtype=MESSAGE))
+        f.create_group('fylgje/events').create_dataset('messages', data=np.array(rows, dtype=dtype))
+
+
+def raw_row(a, b, fiber=3, group=7, event=(100, 5_000), pulse=(100, 5_000), prev=(99, 5_000)):
+    """one v0.2 row; fiber 3 and group 7 are arc 2, triplet 4"""
+    return (*event, *pulse, *prev, a, b, fiber, group)
 
 
 def test_events_and_position(tmp):
@@ -45,6 +55,54 @@ def test_position_from_histograms(tmp):
     assert counts.sum() == 6 and len(edges) == data.BINS_1D + 1
     # hist_x bins int((x+1)/2 * 1023): pos 0.5 lands in bin 511
     assert edges[511] <= 0.5 < edges[512]
+
+
+def test_raw_time_follows_the_efu_pulse_choice(tmp):
+    half = data.TICKS // 2
+    rows = [raw_row(1, 1, event=(100, 5_000)),         # at the header pulse: belongs to it, time 0
+            raw_row(1, 1, event=(99, 5_000 + half)),   # between the pulses: the previous one
+            raw_row(1, 1, event=(98, 0)),              # before both: marked -1
+            raw_row(1, 1, event=(101, 4_000))]         # low below the pulse's: still after it
+    path = tmp / 'raw.h5'
+    write_capture(path, rows, RAW)
+    ev = fylgje.events(path)
+    assert np.allclose(ev['time'], [0.0, 0.5, -1.0, 1 - 1_000 / data.TICKS], rtol=0, atol=1e-12)
+    assert list(ev['arc']) == [2] * 4 and list(ev['triplet']) == [4] * 4
+    assert ev['event_low'][1] == 5_000 + half  # the raw fields are kept as stored
+
+
+def test_pixels_as_the_efu(tmp):
+    # tube 2 runs backwards, as BIFROST tubes can; tube 0 has a constant correction
+    units = [calibration.Unit(0.0, 0.3, (0.1, 0, 0, 0)), calibration.Unit(0.35, 0.65), calibration.Unit(0.98, 0.70)]
+    cal = fylgje.Calibration(groups=[units] * 45, pulse_height_upper=30_000)
+    rows = [raw_row(1500, 8500),    # pos 0.15: tube 0, unit 0.5, corrected 0.4
+            raw_row(5000, 5000),    # pos 0.5: tube 1, unit 0.5
+            raw_row(8400, 1600),    # pos 0.84: tube 2, unit (0.84 - 0.98) / (0.70 - 0.98) = 0.5
+            raw_row(3200, 6800),    # pos 0.32: between tubes
+            raw_row(15000, 15001),  # pos ~0.5 but a + b above pulse_height_upper
+            raw_row(0, 0),          # no charge
+            raw_row(5000, 5000, fiber=8)]  # triplet 12: no such calibration group
+    path = tmp / 'pixels.h5'
+    write_capture(path, rows, RAW)
+    p = fylgje.pixels(fylgje.events(path), cal)
+    base = 1 + 2700 * 2 + 100 * 4  # arc 2, triplet 4
+    assert list(p) == [base + 39, base + 900 + 49, base + 1800 + 49, 0, 0, 0, 0]
+
+
+def test_histograms_from_events(tmp):
+    rows = [raw_row(1500, 8500)] * 3 + [raw_row(3200, 6800)] * 2 + [raw_row(1, 1, fiber=0, group=0)]
+    path = tmp / 'hist-events.h5'
+    write_capture(path, rows, RAW)
+    signal, axes = fylgje.histogram(path, 'x', 2, 4)
+    assert signal.sum() == 5 and len(axes['x']) == data.BINS_1D + 1
+    assert signal[np.searchsorted(axes['x'], -0.7, side='right') - 1] == 3  # x = (a-b)/(a+b) = -0.7
+    signal, axes = fylgje.histogram(path, 'x_p', 2, 4)
+    assert signal.shape == (data.BINS_2D, data.BINS_2D) and signal.sum() == 5
+    cal = fylgje.Calibration(groups=[[calibration.Unit(0.0, 0.3), calibration.Unit(0.35, 0.65),
+                                      calibration.Unit(0.7, 1.0)]] * 45)
+    included, _ = fylgje.histogram(path, 'A', 2, 4, 'included', calibration=cal)
+    excluded, _ = fylgje.histogram(path, 'A', 2, 4, 'excluded', calibration=cal)
+    assert included.sum() == 3 and excluded.sum() == 2  # pos 0.32 lies between tubes
 
 
 def test_calibration_round_trip(tmp):

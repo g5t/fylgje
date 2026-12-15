@@ -43,7 +43,7 @@ std::vector<uint8_t> make_caen_packet(const uint8_t version, const int n_readout
     readout.Fiber = static_cast<uint8_t>((seq_num + i) % 10);
     readout.FEN = 0; // parseCAENData treats non-zero FEN as a bad readout (BIFROST)
     readout.Length = sizeof(CAENReadout);
-    // strictly after the header pulse time, so frame_time takes the first branch
+    // strictly after the header pulse time: belongs to that pulse
     readout.HighTime = pulse_high;
     readout.LowTime = pulse_low + 1 + static_cast<uint32_t>(i);
     readout.Flags_OM = 0;

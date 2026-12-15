@@ -22,16 +22,6 @@
 #include "Message.h"
 #include "Network.h"
 
-/// An event's time since the latest pulse at or before it, and that pulse
-struct FrameTime {
-  double time{-1.};        ///< seconds since the pulse; -1 if the event precedes both pulses
-  uint32_t pulse_high{0};  ///< pulse integer seconds since epoch, 0 if time is -1
-  uint32_t pulse_low{0};   ///< pulse 88.053 MHz ticks since pulse_high, 0 if time is -1
-};
-
-FrameTime frame_time(const ess::network::PulseTimes * header, uint32_t high, uint32_t low);
-
-
 class ESSConsumer {
 public:
   using clock_t = std::chrono::steady_clock;

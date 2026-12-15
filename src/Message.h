@@ -11,14 +11,22 @@
 #include <cstdint>
 
 namespace bifrost {
+  /// \brief One CAEN readout, with its times exactly as the packet gave them
+  ///
+  /// Times are integer seconds since the epoch (high) plus ticks of the
+  /// 88.0525 MHz ESS clock (low). Which pulse an event belongs to, and the
+  /// time since it, are left to the reader (fylgje.events in Python does it).
   struct message {
-    int fiber;
-    int group;
-    int a;
-    int b;
-    double time;
-    uint32_t high;
-    uint32_t low;
+    uint32_t event_high;      ///< readout time
+    uint32_t event_low;
+    uint32_t pulse_high;      ///< packet header pulse time
+    uint32_t pulse_low;
+    uint32_t prev_pulse_high; ///< packet header previous pulse time
+    uint32_t prev_pulse_low;
+    int16_t a;                ///< charge-division amplitudes
+    int16_t b;
+    uint8_t fiber;
+    uint8_t group;
   };
   typedef struct message message_t;
 

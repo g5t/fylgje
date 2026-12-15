@@ -8,43 +8,16 @@
 #include "EventManager.h"
 #include "Version.h"
 
+#include <fmt/format.h>
+#include <iostream>
 
-bool bifrost::data::EventManager::add(const bifrost::message_t & message){
-  if (store_events) {
-    // the vector's own geometric growth: a x10 reserve could hold ten times
-    // --write-buffer, and take_messages() restarts the capacity anyway
-    messages.push_back(message);
-  }
-  return tally(message);
-}
 
-bool bifrost::data::EventManager::add(std::vector<message_t> && batch){
-  bool ok{true};
-  for (const auto & message: batch) {
-    ok &= tally(message);
+void bifrost::data::EventManager::add(std::vector<message_t> && batch){
+  if (messages.empty()) {
+    messages = std::move(batch);
+  } else {
+    messages.insert(messages.end(), batch.begin(), batch.end());
   }
-  if (store_events) {
-    if (messages.empty()) {
-      messages = std::move(batch);
-    } else {
-      messages.insert(messages.end(), batch.begin(), batch.end());
-    }
-  }
-  return ok;
-}
-
-bool bifrost::data::EventManager::tally(const bifrost::message_t & message){
-  const auto arc_ = bifrost::arc(message.group);
-  const auto triplet_ = bifrost::triplet(message.fiber, message.group);
-  const auto allowed = pixel_manager.includes(arc_, triplet_, message.a, message.b);
-  if (allowed){
-    pixel_manager.add(arc_, triplet_, message.a, message.b);
-  }
-  return !histogram_manager.has_value() || histogram_manager->add(message, allowed);
-}
-
-bool bifrost::data::EventManager::add(const int fiber, const int group, const int a, const int b, const double time, const uint32_t high, const uint32_t low){
-  return add(message_t{fiber, group, a, b, time, high, low});
 }
 
 
@@ -82,27 +55,24 @@ void bifrost::data::EventManager::open_file(const std::filesystem::path & file, 
     events.createAttribute("creator", std::string{fylgje::creator});
     events.createAttribute("version", std::string{fylgje::version});
     events.createAttribute("instrument", std::string{"BIFROST"});
-    if (store_events) {
-      // appendable: chunked with unlimited extent, grown at each flush
-      const HighFive::DataSpace dataspace({0}, {HighFive::DataSpace::UNLIMITED});
-      HighFive::DataSetCreateProps dcpl;
-      dcpl.add(HighFive::Chunking(std::vector<hsize_t>{4096}));
-      events.createDataSet("messages", dataspace, bifrost::message_type(), dcpl);
-    }
-    if (histogram_manager.has_value()) {
-      histogram_manager->create_in(gr);
-    }
-    if (store_pixels) {
-      pixel_manager.create_in(gr);
-    }
+    // appendable: chunked with unlimited extent, grown at each flush. The
+    // times repeat within a packet and the high bytes barely change, so
+    // shuffle + deflate 1 stores ~6 bytes per 30-byte event (measured on
+    // simulated BIFROST readouts at 1 kHz-1 MHz) at ~4 M events/s, on the
+    // writer thread; higher levels gain ~2% at several times the cost
+    const HighFive::DataSpace dataspace({0}, {HighFive::DataSpace::UNLIMITED});
+    HighFive::DataSetCreateProps dcpl;
+    dcpl.add(HighFive::Chunking(std::vector<hsize_t>{chunk_events}));
+    dcpl.add(HighFive::Shuffle());
+    dcpl.add(HighFive::Deflate(1));
+    auto messages_dataset = events.createDataSet("messages", dataspace, bifrost::message_file_type(), dcpl);
+    messages_dataset.createAttribute("tick_frequency", bifrost::tick_frequency);
   }
 
   // structure is complete: with SWMR, other processes may now read along
   out_file.emplace(file, swmr ? HighFive::File::ReadWrite | HighFive::File::WriteSWMR : HighFive::File::ReadWrite, fapl);
   out_group = out_file->getGroup(name);
-  if (store_events) {
-    out_messages = out_group->getGroup("events").getDataSet("messages");
-  }
+  out_messages = out_group->getGroup("events").getDataSet("messages");
   messages_written = 0;
 }
 
@@ -117,22 +87,14 @@ void bifrost::data::EventManager::write_events(const std::vector<message_t> & ba
   if (!out_file.has_value()){
     throw std::runtime_error("No file open for incremental writing");
   }
-  if (!store_events || !out_messages.has_value() || batch.empty()){
+  if (batch.empty()){
     return;
   }
   const auto total = messages_written + batch.size();
   out_messages->resize({total});
+  // memory layout (message_type) to the packed file layout: HDF5 converts
   out_messages->select({messages_written}, {batch.size()}).write(batch);
   messages_written = total;
-}
-
-void bifrost::data::EventManager::write_pixels(const PixelManager::data_t & snapshot) const {
-  if (!out_file.has_value()){
-    throw std::runtime_error("No file open for incremental writing");
-  }
-  if (store_pixels && !snapshot.empty()){
-    pixel_manager.write_to(*out_group, snapshot);
-  }
 }
 
 void bifrost::data::EventManager::file_flush() {
@@ -149,12 +111,6 @@ void bifrost::data::EventManager::flush(){
   write_events(messages);
   // appended to file: drop from memory (capacity is retained)
   messages.clear();
-  if (histogram_manager.has_value()){
-    histogram_manager->write_to(*out_group);
-  }
-  if (store_pixels){
-    pixel_manager.write_to(*out_group);
-  }
   file_flush();
 }
 

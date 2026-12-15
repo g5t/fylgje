@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <unistd.h>
+#include <fmt/format.h>
 
 #include "CLI.h"
 
@@ -19,8 +20,6 @@
 #include "Bytes.h"
 #include "ESSConsumer.h"
 #include "EventManager.h"
-#include "HistogramManager.h"
-#include "PixelManager.h"
 
 namespace {
   std::atomic<bool> cli_interrupted{false};
@@ -41,34 +40,15 @@ extern "C" void fylgje_cli_on_signal(int sig) {
 
 int fylgjeAppCli(
     Configuration & configuration,
-    Calibration & calibration,
     kafka::time::milliseconds from,
     std::optional<kafka::time::milliseconds> to,
     const std::optional<std::string> & output_file,
-    const bool store_events,
-    bool store_pixels,
-    const bool store_histograms,
     kafka::time::milliseconds write_every,
     const bool verbose,
     int64_t write_buffer
   ) {
-  using namespace bifrost::data;
-  const auto tubes = configuration.Instrument.units_per_group;
-  const auto pixelation = configuration.Instrument.pixels_per_unit;
-  using bifrost::arcs;
-  using bifrost::triplets;
-
-  std::shared_ptr<EventManager> data;
-  if (store_histograms) {
-    data = std::make_shared<EventManager>(
-        PixelManager(arcs, triplets, tubes, pixelation, calibration),
-        HistogramManager(arcs ,triplets, calibration)
-        );
-  } else {
-    data = std::make_shared<EventManager>(PixelManager(arcs, triplets, tubes, pixelation, calibration));
-  }
-  data->storePixels(store_pixels);
-  data->storeEvents(store_events);
+  using bifrost::data::EventManager;
+  const auto data = std::make_unique<EventManager>();
 
   if (!to.has_value()){
     fmt::print("No end time provided; consuming until interrupted (Ctrl-C to stop and save)\n");
@@ -92,9 +72,6 @@ int fylgjeAppCli(
     } else {
       fmt::print("Writing to file every {}\n",
                  kafka::time::milliseconds_to_duration_string(write_every));
-    }
-    if (store_histograms) {
-      fmt::print("Histogram data is written once at exit\n");
     }
     // writes happen on the AsyncWriter's thread, overlapping consumption; the
     // loop below only checks the triggers and hands batches over. Until
@@ -167,8 +144,7 @@ int fylgjeAppCli(
           && data->buffered_bytes() >= static_cast<size_t>(write_buffer);
       const bool by_time = write_every.count() > 0 && now - last_handoff >= write_every;
       if (by_size || by_time) {
-        writer->enqueue({data->take_messages(),
-                         store_pixels ? data->pixel_snapshot() : bifrost::data::PixelManager::data_t{}});
+        writer->enqueue(data->take_messages());
         last_handoff = std::chrono::steady_clock::now();
       }
     }

@@ -30,24 +30,24 @@ TEST(HistT, NegativeTimeIsInvalid) {
 const ess::network::PulseTimes pulses{100, 5'000, 99, 5'000};
 
 TEST(FrameTime, EventAtPulseBelongsToIt) {
-  const auto [time, high, low] = frame_time(&pulses, 100, 5'000);
-  EXPECT_DOUBLE_EQ(time, 0.0);
-  EXPECT_EQ(high, 100u);
-  EXPECT_EQ(low, 5'000u);
+  const auto ft = frame_time(&pulses, 100, 5'000);
+  EXPECT_DOUBLE_EQ(ft.time, 0.0);
+  EXPECT_EQ(ft.pulse_high, 100u);
+  EXPECT_EQ(ft.pulse_low, 5'000u);
 }
 
 TEST(FrameTime, EventBetweenPulsesUsesPrevious) {
-  const auto [time, high, low] = frame_time(&pulses, 99, 5'000 + 88'052'500 / 2);
-  EXPECT_NEAR(time, 0.5, 1e-9);
-  EXPECT_EQ(high, 99u);
+  const auto ft = frame_time(&pulses, 99, 5'000 + 88'052'500 / 2);
+  EXPECT_NEAR(ft.time, 0.5, 1e-9);
+  EXPECT_EQ(ft.pulse_high, 99u);
 }
 
 TEST(FrameTime, EventBeforeBothPulsesIsInvalid) {
-  const auto [time, high, low] = frame_time(&pulses, 98, 0);
-  EXPECT_LT(time, 0.0);
-  EXPECT_EQ(high, 0u);
-  EXPECT_EQ(low, 0u);
-  EXPECT_EQ(hist_t(time, 1024), -1);
+  const auto ft = frame_time(&pulses, 98, 0);
+  EXPECT_LT(ft.time, 0.0);
+  EXPECT_EQ(ft.pulse_high, 0u);
+  EXPECT_EQ(ft.pulse_low, 0u);
+  EXPECT_EQ(hist_t(ft.time, 1024), -1);
 }
 
 }

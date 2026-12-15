@@ -24,7 +24,14 @@
 #include "Network.h"
 #include "Verbosity.h"
 
-std::tuple<double, uint32_t, uint32_t> frame_time(const ess::network::PulseTimes * header, uint32_t high, uint32_t low);
+/// An event's time since the latest pulse at or before it, and that pulse
+struct FrameTime {
+  double time{-1.};        ///< seconds since the pulse; -1 if the event precedes both pulses
+  uint32_t pulse_high{0};  ///< pulse integer seconds since epoch, 0 if time is -1
+  uint32_t pulse_low{0};   ///< pulse 88.053 MHz ticks since pulse_high, 0 if time is -1
+};
+
+FrameTime frame_time(const ess::network::PulseTimes * header, uint32_t high, uint32_t low);
 
 
 template<class T>
@@ -243,8 +250,8 @@ public:
         }
         ++bad_readout_count;
       } else {
-        auto [time, h, l] = frame_time(header, crd->HighTime, crd->LowTime);
-        histograms->add(crd->Fiber, crd->Group, crd->A, crd->B, time, h, l);
+        const auto ft = frame_time(header, crd->HighTime, crd->LowTime);
+        histograms->add(crd->Fiber, crd->Group, crd->A, crd->B, ft.time, ft.pulse_high, ft.pulse_low);
         ++processed;
       }
       BytesLeft -= bytes;
@@ -264,7 +271,7 @@ public:
     constexpr auto bytes = sizeof(ess::network::VMM3aReadout);
     while (BytesLeft >= static_cast<int>(bytes)) {
       auto * vmm = reinterpret_cast<const ess::network::VMM3aReadout *>(Readout);
-      auto [time, h, l] = frame_time(header, vmm->TimeHi, vmm->TimeLo);
+      const auto ft = frame_time(header, vmm->TimeHi, vmm->TimeLo);
 
       const auto ring = vmm->Fiber/2;
       const auto fen = vmm->FEN;
@@ -274,7 +281,7 @@ public:
       // not stored: printed for inspection with -vv only
       if (fylgje::log::debug()) {
         fmt::print("Ring {}, FEN {}, Hybrid {}, ASIC {}, Channel {}, Time {:.6f}, High {}, Low {}\n",
-                   ring, fen, hybrid, asic, channel, time, h, l);
+                   ring, fen, hybrid, asic, channel, ft.time, ft.pulse_high, ft.pulse_low);
       }
 
       BytesLeft -= bytes;
@@ -294,7 +301,7 @@ public:
     constexpr auto bytes = sizeof(ess::network::CDTReadout);
     while (BytesLeft >= static_cast<int>(bytes)) {
       auto * cdt = reinterpret_cast<const ess::network::CDTReadout *>(Readout);
-      auto [time, h, l] = frame_time(header, cdt->TimeHi, cdt->TimeLo);
+      const auto ft = frame_time(header, cdt->TimeHi, cdt->TimeLo);
 
       const auto ring = cdt->Fiber/2;
       const auto fen = cdt->FEN;
@@ -303,7 +310,7 @@ public:
       // not stored: printed for inspection with -vv only
       if (fylgje::log::debug()) {
         fmt::print("Ring {}, FEN {}, Cathode {}, Anode {}, Time {:.6f}, High {}, Low {}\n",
-                   ring, fen, cathode, anode, time, h, l);
+                   ring, fen, cathode, anode, ft.time, ft.pulse_high, ft.pulse_low);
       }
 
       BytesLeft -= bytes;

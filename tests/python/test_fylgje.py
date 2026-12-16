@@ -55,6 +55,8 @@ def test_position_from_histograms(tmp):
     assert counts.sum() == 6 and len(edges) == data.BINS_1D + 1
     # hist_x bins int((x+1)/2 * 1023): pos 0.5 lands in bin 511
     assert edges[511] <= 0.5 < edges[512]
+    signal, axes = fylgje.histogram(path, 'x', 0, 0)  # the stored axis, relabelled as a/(a+b)
+    assert np.array_equal(axes['x'], edges) and axes['x'][1023] == 1
 
 
 def test_raw_time_follows_the_efu_pulse_choice(tmp):
@@ -95,7 +97,8 @@ def test_histograms_from_events(tmp):
     write_capture(path, rows, RAW)
     signal, axes = fylgje.histogram(path, 'x', 2, 4)
     assert signal.sum() == 5 and len(axes['x']) == data.BINS_1D + 1
-    assert signal[np.searchsorted(axes['x'], -0.7, side='right') - 1] == 3  # x = (a-b)/(a+b) = -0.7
+    assert axes['x'][0] == 0 and axes['x'][-1] == 1
+    assert signal[np.searchsorted(axes['x'], 0.15, side='right') - 1] == 3  # x = a/(a+b) = 0.15, as the EFU
     signal, axes = fylgje.histogram(path, 'x_p', 2, 4)
     assert signal.shape == (data.BINS_2D, data.BINS_2D) and signal.sum() == 5
     cal = fylgje.Calibration(groups=[[calibration.Unit(0.0, 0.3), calibration.Unit(0.35, 0.65),

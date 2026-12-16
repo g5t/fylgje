@@ -21,20 +21,10 @@ void Configuration::fromJsonFile(const std::string &fname) {
     throw(std::runtime_error("File is not valid JSON"));
   }
 
-  getInstrumentConfig();
   getKafkaConfig();
-  getPlotConfig();
   if (fylgje::log::debug()) {
     print();
   }
-}
-
-void Configuration::getInstrumentConfig() {
-  using std::operator""s;
-  Instrument.Name = getVal("instrument", "name", "n/a"s, true);
-  Instrument.groups = getVal("instrument", "groups", Instrument.groups);
-  Instrument.units_per_group = getVal("instrument", "units_per_group", Instrument.units_per_group);
-  Instrument.pixels_per_unit = getVal("instrument", "pixels_per_unit", Instrument.pixels_per_unit);
 }
 
 void Configuration::getKafkaConfig() {
@@ -54,22 +44,6 @@ void Configuration::getKafkaConfig() {
   Kafka.TimestampLookup = getVal("kafka", "timestamp.lookup", Kafka.TimestampLookup);
 }
 
-void Configuration::getPlotConfig() {
-  // Plot options - all are optional
-  Plot.ClearPeriodic = getVal("plot", "clear_periodic", Plot.ClearPeriodic);
-  Plot.ClearEverySeconds =
-      getVal("plot", "clear_interval_seconds", Plot.ClearEverySeconds);
-  Plot.ColorGradient = getVal("plot", "color_gradient", Plot.ColorGradient);
-  Plot.InvertGradient = getVal("plot", "invert_gradient", Plot.InvertGradient);
-  Plot.LogScale = getVal("plot", "log_scale", Plot.LogScale);
-
-  // Window options - all are optional
-  Plot.WindowTitle = getVal("plot", "window_title", Plot.WindowTitle);
-  Plot.Width = getVal("plot", "window_width", Plot.Width);
-  Plot.Height = getVal("plot", "window_height", Plot.Height);
-}
-
-
 void Configuration::print() {
   fmt::print("[Kafka]\n");
   fmt::print("  broker {}\n", Kafka.Broker);
@@ -79,13 +53,6 @@ void Configuration::print() {
   fmt::print("  enable.auto.commit {}\n", Kafka.EnableAutoCommit);
   fmt::print("  enable.auto.offset.store {}\n", Kafka.EnableAutoOffsetStore);
   fmt::print("  timestamp.lookup {}\n", Kafka.TimestampLookup);
-  fmt::print("[Plot]\n");
-  fmt::print("  WindowTitle {}\n", Plot.WindowTitle);
-  fmt::print("  Clear periodically {}\n", Plot.ClearPeriodic);
-  fmt::print("  Clear interval (s) {}\n", Plot.ClearEverySeconds);
-  fmt::print("  Color gradient {}\n", Plot.ColorGradient);
-  fmt::print("  Invert gradient {}\n", Plot.InvertGradient);
-  fmt::print("  Log Scale {}\n", Plot.LogScale);
 }
 
 //\brief getVal() template is used to effectively achieve

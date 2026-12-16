@@ -24,20 +24,8 @@ public:
   /// \brief loads configuration from JSON file
   void fromJsonFile(const std::string &fname);
 
-  // get the Instrument information from the config JSON
-  void getInstrumentConfig();
-
   // get the Kafka related config options
   void getKafkaConfig();
-
-  // get the Geometry related config options
-  void getGeometryConfig();
-
-  // get the Plot related config options
-  void getPlotConfig();
-
-  // get the TOF related config options
-  void getTOFConfig();
 
   /// \brief prints the settings
   void print();
@@ -49,13 +37,6 @@ public:
            bool Throw = false) const;
 
   // Configurable options
-  struct Instrument {
-    std::string Name{"bifrost"};
-    int groups{45};
-    int units_per_group{3};
-    int pixels_per_unit{100};
-  };
-
   struct Kafka {
     std::string Topic{"bifrost_detector_samples"};
     std::string Broker{"172.17.5.38:9092"};
@@ -70,20 +51,7 @@ public:
     bool TimestampLookup{true};
   };
 
-  struct Plot {
-    bool ClearPeriodic{false};
-    double ClearEverySeconds{5};
-    std::string ColorGradient{"thermal"};
-    bool InvertGradient{false};
-    bool LogScale{false};
-    std::string WindowTitle{"BIFROST fylgje"};
-    int Width{1300};
-    int Height{900};
-  };
-
-  struct Instrument Instrument;
   struct Kafka Kafka;
-  struct Plot Plot;
 
   std::string KafkaConfigFile{""};
   std::vector<std::pair<std::string, std::string>> KafkaConfig;

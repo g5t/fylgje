@@ -17,7 +17,9 @@
 ESSConsumer::ESSConsumer(Configuration & config, const kafka::time::milliseconds from,
                          const std::optional<kafka::time::milliseconds> to)
     : configuration{config} {
-  const auto kafka_config = KafkaConfig(configuration.KafkaConfigFile).CfgParms;
+  // the file's settings, then any given directly (e.g. from Python)
+  auto kafka_config = KafkaConfig(configuration.KafkaConfigFile).CfgParms;
+  kafka_config.insert(kafka_config.end(), configuration.KafkaConfig.begin(), configuration.KafkaConfig.end());
   mConsumer.reset(ess::network::subscribe_topic(configuration, kafka_config)); // throws on failure
   earliest_timestamp = ess::network::consume_from(configuration, mConsumer.get(), from);
   latest_timestamp = to.has_value() ? to->count() : -1;

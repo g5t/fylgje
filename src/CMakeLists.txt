@@ -80,3 +80,18 @@ else()
   include(GNUInstallDirs)
   install(TARGETS fylgje-cli DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
+
+#=============================================================================
+# fylgje._capture: Python access to fylgje_capture, for fylgje.Stream
+#=============================================================================
+
+if(FYLGJE_BUILD_PYTHON)
+  nanobind_add_module(_capture STABLE_ABI NB_STATIC PythonCapture.cpp)
+  target_link_libraries(_capture PRIVATE fylgje_capture)
+  if(SKBUILD)
+    install(TARGETS _capture LIBRARY DESTINATION fylgje)
+  else()
+    # beside the build tree's python/fylgje, which fylgje/__init__.py adds to the package
+    set_target_properties(_capture PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/python/fylgje)
+  endif()
+endif()

@@ -78,10 +78,15 @@ def events(path, group='fylgje'):
     """
     with _open(path) as f:
         messages = f[group]['events']['messages'][()]
+    return _derive(messages)
+
+
+def _derive(messages):
+    """messages, packed, with ``time`` (from v0.2 raw times), ``arc`` and ``triplet`` added"""
     extra = [('arc', 'i4'), ('triplet', 'i4')]
     if 'time' not in messages.dtype.names:
         extra = [('time', 'f8')] + extra
-    out = np.empty(messages.shape, dtype=messages.dtype.descr + extra)
+    out = np.empty(messages.shape, dtype=[(n, messages.dtype[n]) for n in messages.dtype.names] + extra)
     for name in messages.dtype.names:
         out[name] = messages[name]
     if 'event_high' in messages.dtype.names:

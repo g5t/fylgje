@@ -29,6 +29,20 @@ set_tests_properties(fylgje_consumer_mock PROPERTIES
         TIMEOUT 300
 )
 
+# serves a synthetic stream to other processes, for the fylgje.Stream tests
+add_executable(fylgje_mock_broker fylgje/MockBroker.cpp fylgje/SyntheticData.cpp fylgje/MockKafkaCluster.h)
+target_link_libraries(fylgje_mock_broker PRIVATE fylgje_capture)
+
+if(FYLGJE_BUILD_PYTHON)
+  add_test(NAME fylgje_python_stream
+           COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_stream.py)
+  set_tests_properties(fylgje_python_stream PROPERTIES
+          LABELS "mock"
+          TIMEOUT 300
+          ENVIRONMENT "PYTHONPATH=${PROJECT_BINARY_DIR}/python;FYLGJE_MOCK_BROKER=$<TARGET_FILE:fylgje_mock_broker>"
+  )
+endif()
+
 # the integration tests are driven from Python; without it, only the mock suite
 find_package(Python3 COMPONENTS Interpreter)
 if(NOT Python3_FOUND)

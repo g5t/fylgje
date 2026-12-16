@@ -54,6 +54,7 @@ public:
   struct Kafka Kafka;
 
   std::string KafkaConfigFile{""};
+  /// librdkafka settings applied after those in KafkaConfigFile
   std::vector<std::pair<std::string, std::string>> KafkaConfig;
 
   nlohmann::json JsonObj;

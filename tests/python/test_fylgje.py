@@ -106,6 +106,11 @@ def test_histograms_from_events(tmp):
     included, _ = fylgje.histogram(path, 'A', 2, 4, 'included', calibration=cal)
     excluded, _ = fylgje.histogram(path, 'A', 2, 4, 'excluded', calibration=cal)
     assert included.sum() == 3 and excluded.sum() == 2  # pos 0.32 lies between tubes
+    import matplotlib
+    matplotlib.use('Agg')
+    from fylgje.plot import plot_histogram
+    ax = plot_histogram(path, 'A', 2, 4, 'included', calibration=cal)
+    assert ax.lines[0].get_ydata().sum() == 3
 
 
 def test_calibration_round_trip(tmp):

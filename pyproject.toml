@@ -1,23 +1,23 @@
 [build-system]
 # conanfile.py supplies the dependencies, built from source where ConanCenter
 # has no matching binary
-requires = ["scikit-build-core>=0.10", "scikit-build-core-conan>=0.9"]
+requires = ["scikit-build-core>=0.10", "scikit-build-core-conan>=0.9", "nanobind>=2.2"]
 build-backend = "scikit_build_core_conan.build"
 
 [project]
 name = "fylgje"
 dynamic = ["version"]
-description = "Capture and histogram ESS ar51 raw detector readout from Kafka, headless"
+description = "Capture ESS ar51 raw detector readout from Kafka, headless, to HDF5 or Python"
 readme = "README.md"
 license = { text = "BSD-2-Clause" }
 authors = [{ name = "Gregory Tucker", email = "gregory.tucker@ess.eu" }]
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = ["numpy", "h5py", "matplotlib"]
 
 [tool.scikit-build]
 minimum-version = "0.10"
-# pure-Python package beside the binary: one wheel per platform, any CPython 3
-wheel.py-api = "py3"
+# the fylgje._capture module uses the stable ABI: one wheel per platform, CPython 3.12 on
+wheel.py-api = "cp312"
 wheel.packages = ["python/fylgje"]
 
 [tool.scikit-build.metadata.version]
@@ -31,11 +31,11 @@ config = ["cyrus-sasl/*:tools.build:cflags=['-std=gnu17']"]
 
 [tool.cibuildwheel]
 archs = ["auto64"]
-# py3-none wheels: build against a single CPython per platform
+# abi3 wheels: build against a single CPython per platform
 build = ["cp312-*"]
 skip = ["*-musllinux*"]
 build-verbosity = 1
-test-command = "fylgje-cli --version && fylgje-cli --help && python -c \"import fylgje.plot\" && python {project}/tests/python/test_fylgje.py"
+test-command = "fylgje-cli --version && fylgje-cli --help && python -c \"import fylgje.plot, fylgje._capture\" && python {project}/tests/python/test_fylgje.py"
 
 [tool.cibuildwheel.linux]
 # Conan builds OpenSSL from source; its Configure needs core Perl modules (IPC::Cmd, ...) absent from manylinux_2_28

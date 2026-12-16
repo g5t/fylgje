@@ -65,6 +65,21 @@ cal.save('bifrost-calibration.json')           # for fylgje.pixels and the EFU
 Files from fylgje-cli v0.1, with their stored histograms, still read. `python
 tests/python/test_fylgje.py` (or pytest) checks the package against synthetic files.
 
+Events can also come straight from Kafka, without a file, in batches shaped like
+`fylgje.events`:
+
+```python
+from datetime import datetime, timedelta, timezone
+start = datetime.now(timezone.utc)
+with fylgje.Stream('localhost:9092', 'bifrost_detector_samples', start, start + timedelta(minutes=5)) as stream:
+    for batch in stream:                       # an empty batch at least every second while waiting
+        pixel = fylgje.pixels(batch, cal)
+```
+
+Without a stop time the stream runs until you break out of the loop. `kafka={...}` passes
+librdkafka settings. This needs the compiled `fylgje._capture` module, which the wheel
+includes; a development build puts it in `<build>/python`, for `PYTHONPATH`.
+
 ## Test
 
 ```sh

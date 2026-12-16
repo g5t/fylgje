@@ -6,9 +6,13 @@ from matplotlib.colors import LogNorm
 from .data import ARCS, TRIPLETS, calibration_group, histogram, position_histogram
 
 
-def plot_histogram(path, kind='x', arc=0, triplet=0, selection='everything', ax=None, log=True, group='fylgje'):
-    """Draw one fylgje-cli histogram, 1-D as steps or 2-D as an image"""
-    signal, axes = histogram(path, kind, arc, triplet, selection, group)
+def plot_histogram(path, kind='x', arc=0, triplet=0, selection='everything', ax=None, log=True, group='fylgje',
+                   calibration=None):
+    """Draw one fylgje-cli histogram, 1-D as steps or 2-D as an image
+
+    The 'included' and 'excluded' selections need ``calibration``, unless the file stores them (v0.1)
+    """
+    signal, axes = histogram(path, kind, arc, triplet, selection, group, calibration)
     if ax is None:
         _, ax = plt.subplots()
     names = list(axes)

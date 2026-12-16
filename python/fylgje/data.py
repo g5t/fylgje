@@ -26,7 +26,8 @@ TICKS = 88_052_500
 # ESS source pulse period, seconds
 PERIOD = 1 / 14
 # axis ranges of the histogram kinds; a and b are 15-bit
-RANGES = {'A': (0, 1 << 15), 'B': (0, 1 << 15), 'p': (0, 1 << 16), 'x': (-1, 1), 't': (0, PERIOD)}
+# x is the EFU's charge-division position a/(a+b)
+RANGES = {'A': (0, 1 << 15), 'B': (0, 1 << 15), 'p': (0, 1 << 16), 'x': (0, 1), 't': (0, PERIOD)}
 
 
 def arc(group):
@@ -102,7 +103,7 @@ def _coordinate(ev, name):
         return a + b
     if name == 'x':
         with np.errstate(divide='ignore', invalid='ignore'):
-            return (a - b) / (a + b)  # NaN for a + b == 0: outside every bin
+            return a / (a + b)  # as the EFU; NaN for a + b == 0: outside every bin
     if name == 't':
         # as v0.1, folded into one pulse period; -1 (before both pulses) stays out of range
         return np.where(ev['time'] < 0, -1.0, np.fmod(ev['time'], PERIOD))
@@ -115,18 +116,25 @@ def histogram(path, kind='x', arc=0, triplet=0, selection='everything', group='f
     A v0.1 file's stored histogram is read when it has one; otherwise the events are binned,
     1024 bins per 1-D axis and 512 per 2-D axis as before.
 
-    :param kind: one of A, B, x, p, t (1-D) or A_B, x_p, x_t, p_t (2-D)
+    :param kind: one of A, B, x, p, t (1-D) or A_B, x_p, x_t, p_t (2-D); x is a/(a+b), as the EFU
     :param selection: 'everything', or the events the calibration 'included' or 'excluded'
         (see ``fylgje.pixels``); binning events needs ``calibration`` for those
     :returns: (signal, {axis name: axis values}); signal is 2-D for 2-D kinds, and
         binned events give bin edges as axis values
+
+    v0.1 binned x' = (a-b)/(a+b) as int((x'+1)/2 * (n-1)) for n bins, so a stored bin k
+    holds a/(a+b) in [k, k+1) / (n-1): its x axis is replaced by those edges.
     """
     with _open(path) as f:
         stored = 'histograms' in f[group]
         if stored:
             g = f[group]['histograms'][selection][f'arc{arc}'][f'triplet{triplet}'][kind]
             signal = g['signal'][()]
-            axes = {name: g[name][()] for name in g['signal'].attrs['axes']}
+            names = list(g['signal'].attrs['axes'])
+            axes = {name: g[name][()] for name in names}
+            if 'x' in axes:
+                n = signal.shape[names.index('x')]
+                axes['x'] = np.arange(n + 1) / (n - 1)
     if stored:
         return signal, axes
     ev = events(path, group)
@@ -147,9 +155,8 @@ def histogram(path, kind='x', arc=0, triplet=0, selection='everything', group='f
 def position_histogram(path, arc, triplet, bins=BINS_1D, group='fylgje'):
     """Counts against charge-division position a/(a+b) for one triplet, the coordinate the calibration uses
 
-    Uses the events when the file has them, else the 'everything' x histogram.
-    That histogram bins x = (a-b)/(a+b) = 2 pos - 1 as int((x+1)/2 * (BINS_1D-1)),
-    so bin k covers pos in [k, k+1) / (BINS_1D-1) and ``bins`` is ignored.
+    Uses the events when the file has them, else the stored 'everything' x histogram,
+    whose binning is fixed (see ``histogram``), so ``bins`` is ignored.
     fylgje-cli v0.1.0 also counted events with a+b == 0 or pos outside [0, 1] in bin 0,
     which the events path drops.
 
@@ -162,5 +169,5 @@ def position_histogram(path, arc, triplet, bins=BINS_1D, group='fylgje'):
         ev = events(path, group)
         ev = ev[(ev['arc'] == arc) & (ev['triplet'] == triplet) & (ev['a'] + ev['b'] > 0)]
         return np.histogram(ev['a'] / (ev['a'] + ev['b']), bins=bins, range=(0, 1))
-    counts, _ = histogram(path, 'x', arc, triplet, 'everything', group)
-    return counts, np.arange(len(counts) + 1) / (len(counts) - 1)
+    counts, axes = histogram(path, 'x', arc, triplet, 'everything', group)
+    return counts, axes['x']
